@@ -318,7 +318,7 @@ function buildPanelUrl(endpointUrl, extraParams = {}, panelId = 'panel1') {
   return url.toString();
 }
 
-async function paceImsRateLimit(minGapMs = 180) {
+async function paceImsRateLimit(minGapMs = 150) {
   const now = Date.now();
   const waitMs = Math.max(0, minGapMs - (now - lastImsCallTs));
   if (waitMs > 0) {
@@ -328,7 +328,7 @@ async function paceImsRateLimit(minGapMs = 180) {
 }
 
 async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, panelId = 'panel1', method = 'get') {
-  await paceImsRateLimit(panelId === 'panel2' ? 140 : 180);
+  await paceImsRateLimit(panelId === 'panel2' ? 120 : 150);
   const token = getPanelApiToken(panelId);
   const fullUrl = buildPanelUrl(endpointUrl, extraParams, panelId);
   const headers = {
@@ -1121,12 +1121,12 @@ async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pi
   let pageNum = 1;
   let totalFetchedOnEndpoint = 0;
   const seenCursors = new Set();
-  const maxPages = pid === 'panel2' ? 6 : 25;
+  const maxPages = pid === 'panel2' ? 8 : 40;
 
   while (pageNum <= maxPages) {
     const params = { ...baseParams };
     if (params.limit === undefined) {
-      params.limit = pid === 'panel2' ? 100 : 500;
+      params.limit = pid === 'panel2' ? 200 : 1000;
     }
     if (afterCursor) {
       params.after = afterCursor;
@@ -1161,7 +1161,7 @@ async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pi
 
     totalFetchedOnEndpoint += rawList.length;
 
-    if (addedInPage === 0 && rawList.length < 50) {
+    if (addedInPage === 0 && rawList.length < 25) {
       break;
     }
 
@@ -1174,7 +1174,7 @@ async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pi
     }
 
     const hasMoreFlag = Boolean(data?.hasMore ?? data?.has_more ?? false);
-    if (hasMoreFlag || rawList.length >= 100) {
+    if (hasMoreFlag || rawList.length >= 25) {
       pageNum += 1;
       continue;
     }
@@ -1243,7 +1243,7 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
           .filter(Boolean)
       )];
 
-      const maxRanges = pid === 'panel2' ? 20 : 50;
+      const maxRanges = pid === 'panel2' ? 30 : 100;
       for (const rngName of rangeNames.slice(0, maxRanges)) {
         try {
           await fetchPagedRecordsFromEndpoint(rangeSweepEndpoint, { range: rngName }, pid, allRecords, seenPhones, workingMethod);
@@ -1282,13 +1282,14 @@ function groupFetchedPanelNumbersByCountry(records = [], panelId = getActiveSync
       row?.range || row?.rangeId || row?.country || row?.country_name || row?.countryName || ''
     ).trim();
     const prefixVal = String(row?.rangePrefix || row?.prefix || row?.code || '').replace(/[^\d]/g, '');
-    const cInfo = resolveCountryInfo(phone, prefixVal || rangeName);
+    const cInfo = resolveCountryInfo(rangeName || phone, prefixVal || phone);
     const key = cInfo.key || 'global';
 
     if (!byCountry.has(key)) {
       byCountry.set(key, {
         countryKey: key,
         countryName: cInfo.name,
+        countryIso: cInfo.iso,
         countryLabel: cInfo.label,
         flag: cInfo.flag,
         dial: cInfo.dial,
@@ -1349,6 +1350,7 @@ async function commitSyncedCountryNumbers(ctx, countryKey, serviceName) {
           panelId: pid,
           countryKey: cInfo.key,
           countryName: cInfo.name,
+          countryIso: cInfo.iso,
           countryLabel: cInfo.label,
           flag: cInfo.flag,
           range: bucket.rangePrefix || digits.slice(0, 6),
@@ -1371,7 +1373,7 @@ async function commitSyncedCountryNumbers(ctx, countryKey, serviceName) {
 
     return showAdminBoardInReplyMenu(
       ctx,
-      `Imported ${addedEntries.length} unused numbers across all countries (${srv} • ${pid.toUpperCase()})`
+      `Imported unused numbers across all countries (${srv} • ${pid.toUpperCase()})`
     );
   }
 
@@ -1411,6 +1413,7 @@ async function commitSyncedCountryNumbers(ctx, countryKey, serviceName) {
       panelId: pid,
       countryKey: cInfo.key,
       countryName: cInfo.name,
+      countryIso: cInfo.iso,
       countryLabel: cInfo.label,
       flag: cInfo.flag,
       range: bucket.rangePrefix || digits.slice(0, 6),
@@ -1436,7 +1439,7 @@ async function commitSyncedCountryNumbers(ctx, countryKey, serviceName) {
 
   return showAdminBoardInReplyMenu(
     ctx,
-    `Imported ${addedEntries.length || bucket.phones.length} numbers for ${bucket.countryLabel} (${srv} • ${pid.toUpperCase()})`
+    `Imported numbers for ${bucket.countryLabel} (${bucket.countryIso}) • ${srv} (${pid.toUpperCase()})`
   );
 }
 
@@ -1459,7 +1462,7 @@ function matchesCountryFilter(entry, countryHint = '') {
   const cInfo = resolveCountryInfo(entry?.phone, entry?.countryName || entry?.range);
   const eCountryKey = String(entry?.countryKey || cInfo.key || '').toLowerCase();
   const eCountryName = String(entry?.countryName || cInfo.name || '').toLowerCase();
-  const eIso = String(cInfo.iso || '').toLowerCase();
+  const eIso = String(entry?.countryIso || cInfo.iso || '').toLowerCase();
 
   return (
     eCountryKey === cleanCountry ||
@@ -1546,13 +1549,14 @@ async function fetchLiveFallbackEntriesFromPanels(service = 'Telegram', range = 
         rec?.range || rec?.rangeId || rec?.country || rec?.country_name || rec?.countryName || ''
       ).trim();
       const prefixVal = String(rec?.rangePrefix || rec?.prefix || rec?.code || '').replace(/[^\d]/g, '');
-      const cInfo = resolveCountryInfo(phone, prefixVal || rangeName);
+      const cInfo = resolveCountryInfo(rangeName || phone, prefixVal || phone);
       const entry = {
         service,
         phone,
         panelId: pid,
         countryKey: cInfo.key,
         countryName: cInfo.name,
+        countryIso: cInfo.iso,
         countryLabel: cInfo.label,
         flag: cInfo.flag,
         range: prefixVal || phone.replace(/^\+/, '').slice(0, 6),
@@ -1857,20 +1861,18 @@ async function sendNewNumberNotificationToUsers(summary) {
   const flag = summary.flag || cInfo.flag || '🌍';
   const countryName = summary.countryName || cInfo.name || summary.countryLabel || 'Global';
   const serviceName = summary.service || 'WhatsApp';
-  const qty = Number(summary.count || 0);
   const rangeVal = summary.range || 'auto';
 
   const text =
     `⚡ *New Stock Added!*\n` +
     `• ${flag} *${countryName}* 🟢 *${serviceName}*\n` +
-    `📦 *Quantity:* *${qty}*\n` +
     `🚀 _Grab now before stock runs out!_`;
 
   const markup = {
     inline_keyboard: [
       [
         {
-          text: `${flag} ${countryName} — ${serviceName} ↗`,
+          text: `${flag} ${countryName} (${cInfo.iso}) — ${serviceName} ↗`,
           callback_data: `notif_num_${encodeURIComponent(serviceName)}__${encodeURIComponent(rangeVal)}__${encodeURIComponent(countryName)}`,
           style: 'primary'
         }
@@ -1982,13 +1984,14 @@ async function collectLast10MinHitUpdates() {
 async function sendTwentyMinNotificationToUsers(item) {
   if (!state.newNumberNotify || !Array.isArray(state.users) || !state.users.length) return;
 
-  const text = `${item.countryName} ${item.flag} 💬 *High Access* 🔥`;
+  const cInfo = resolveCountryInfo(item.countryName || item.countryLabel || '');
+  const text = `${item.countryName} (${cInfo.iso}) ${item.flag} 💬 *High Access* 🔥`;
 
   const markup = {
     inline_keyboard: [
       [
         {
-          text: `${item.flag} ${item.countryName} — ${item.service} ↗`,
+          text: `${item.flag} ${item.countryName} (${cInfo.iso}) — ${item.service} ↗`,
           callback_data: `notif_num_${encodeURIComponent(item.service)}__${encodeURIComponent(item.range || 'auto')}__${encodeURIComponent(item.countryName || '')}`,
           style: 'primary'
         }
@@ -2125,36 +2128,31 @@ function buildNumberCard(sess) {
 }
 
 async function openServiceMenu(ctx, preferEdit = false) {
-  const activeByService = new Map();
+  const activeServices = new Set();
 
   for (const c of state.customNumbers || []) {
     if (!c || c.used || !c.service) continue;
-    const srv = String(c.service).trim();
-    const cur = activeByService.get(srv) || { count: 0 };
-    cur.count += 1;
-    activeByService.set(srv, cur);
+    activeServices.add(String(c.service).trim());
   }
 
-  const serviceList = activeByService.size
-    ? [...activeByService.keys()]
+  const serviceList = activeServices.size
+    ? [...activeServices]
     : ['Telegram', 'WhatsApp', 'Facebook', 'Instagram'];
 
   const rows = [];
   for (let i = 0; i < serviceList.length; i += 2) {
     const s1 = serviceList[i];
-    const cnt1 = activeByService.get(s1)?.count || 0;
     const row = [
       {
-        text: cnt1 > 0 ? `🟢 ${s1} (${cnt1})` : `🟢 ${s1}`,
+        text: `🟢 ${s1}`,
         callback_data: `pick_srv_${encodeURIComponent(s1)}`,
         style: 'primary'
       }
     ];
     if (serviceList[i + 1]) {
       const s2 = serviceList[i + 1];
-      const cnt2 = activeByService.get(s2)?.count || 0;
       row.push({
-        text: cnt2 > 0 ? `🟢 ${s2} (${cnt2})` : `🟢 ${s2}`,
+        text: `🟢 ${s2}`,
         callback_data: `pick_srv_${encodeURIComponent(s2)}`,
         style: 'primary'
       });
@@ -2175,16 +2173,14 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
 
   for (const c of state.customNumbers || []) {
     if (!c || c.used || String(c.service || '').toLowerCase() !== cleanService.toLowerCase()) continue;
-    const cInfo = resolveCountryInfo(c.phone, c.countryName || c.range);
+    const cInfo = resolveCountryInfo(c.countryName || c.phone, c.phone);
     if (!seenCountries.has(cInfo.key)) {
       seenCountries.set(cInfo.key, {
         label: cInfo.label,
+        iso: cInfo.iso,
         countryName: cInfo.name,
-        range: c.range || 'auto',
-        count: 1
+        range: c.range || 'auto'
       });
-    } else {
-      seenCountries.get(cInfo.key).count += 1;
     }
   }
 
@@ -2197,7 +2193,7 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
     const c1 = countryList[i];
     const row = [
       {
-        text: `${c1.label} (${c1.count})`,
+        text: `${c1.label} (${c1.iso})`,
         callback_data: `get_num_${encodeURIComponent(cleanService)}__${encodeURIComponent(c1.range)}__${encodeURIComponent(c1.countryName)}`,
         style: 'primary'
       }
@@ -2205,7 +2201,7 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
     if (countryList[i + 1]) {
       const c2 = countryList[i + 1];
       row.push({
-        text: `${c2.label} (${c2.count})`,
+        text: `${c2.label} (${c2.iso})`,
         callback_data: `get_num_${encodeURIComponent(cleanService)}__${encodeURIComponent(c2.range)}__${encodeURIComponent(c2.countryName)}`,
         style: 'primary'
       });
@@ -2313,7 +2309,7 @@ async function openSinglePanelManagerBoard(ctx, targetPanelId = 'panel1', prefer
       ],
       [
         {
-          text: `🧹 Delete Used (${usedPanel})`,
+          text: '🧹 Delete Used',
           callback_data: `adm_del_used_${pid}`,
           style: 'danger'
         },
@@ -2351,32 +2347,18 @@ function groupCustomNumbersByServiceAndCountry(filterPanelId = null) {
     if (!grouped.has(srv)) {
       grouped.set(srv, {
         service: srv,
-        total: 0,
-        unused: 0,
-        used: 0,
         countries: new Map()
       });
     }
 
     const srvObj = grouped.get(srv);
-    srvObj.total += 1;
-    if (!item.used) srvObj.unused += 1;
-    else srvObj.used += 1;
-
     if (!srvObj.countries.has(cKey)) {
       srvObj.countries.set(cKey, {
         countryKey: cKey,
-        countryLabel: item.countryLabel || cInfo.label,
-        total: 0,
-        unused: 0,
-        used: 0
+        countryIso: cInfo.iso,
+        countryLabel: item.countryLabel || cInfo.label
       });
     }
-
-    const cObj = srvObj.countries.get(cKey);
-    cObj.total += 1;
-    if (!item.used) cObj.unused += 1;
-    else cObj.used += 1;
   }
   return grouped;
 }
@@ -2384,9 +2366,6 @@ function groupCustomNumbersByServiceAndCountry(filterPanelId = null) {
 async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true) {
   const pid = normalizePanelId(panelId);
   const grouped = groupCustomNumbersByServiceAndCountry(pid);
-  const panelUsedCount = (state.customNumbers || []).filter(
-    (x) => normalizePanelId(x?.panelId || 'panel1') === pid && Boolean(x?.used)
-  ).length;
 
   if (!grouped.size) {
     return sendCleanBoard(
@@ -2399,11 +2378,10 @@ async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true)
     );
   }
 
-  const summaryLines = [];
   const rows = [
     [
       {
-        text: `🧹 Delete All Used Numbers (${panelUsedCount})`,
+        text: '🧹 Delete All Used Numbers',
         callback_data: `adm_del_used_${pid}`,
         style: 'danger'
       }
@@ -2411,11 +2389,9 @@ async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true)
   ];
 
   for (const [srv, srvObj] of grouped.entries()) {
-    summaryLines.push(`🟦 *${srv}:* *${srvObj.total}* (*${srvObj.unused} Ready / ${srvObj.used} Used*)`);
-
     rows.push([
       {
-        text: `🗑️ All ${srv} (${srvObj.total})`,
+        text: `🗑️ All ${srv}`,
         callback_data: `adm_del_srv_${pid}__${encodeURIComponent(srv)}`,
         style: 'danger'
       }
@@ -2426,7 +2402,7 @@ async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true)
       const c1 = countryArr[i];
       const row = [
         {
-          text: `🗑️ ${srv} • ${c1.countryLabel} (${c1.total})`,
+          text: `🗑️ ${srv} • ${c1.countryLabel} (${c1.countryIso})`,
           callback_data: `adm_del_sc_${pid}__${encodeURIComponent(srv)}__${encodeURIComponent(c1.countryKey)}`,
           style: 'primary'
         }
@@ -2434,7 +2410,7 @@ async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true)
       if (countryArr[i + 1]) {
         const c2 = countryArr[i + 1];
         row.push({
-          text: `🗑️ ${srv} • ${c2.countryLabel} (${c2.total})`,
+          text: `🗑️ ${srv} • ${c2.countryLabel} (${c2.countryIso})`,
           callback_data: `adm_del_sc_${pid}__${encodeURIComponent(srv)}__${encodeURIComponent(c2.countryKey)}`,
           style: 'primary'
         });
@@ -2447,8 +2423,7 @@ async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true)
 
   const text =
     `🗑️ *DELETE NUMBERS — ${pid.toUpperCase()}*\n` +
-    `🟨 *Select used numbers, service, or country to delete:*\n\n` +
-    summaryLines.join('\n');
+    `🟨 *Select used numbers, service, or country to delete:*`;
 
   return sendCleanBoard(ctx, text, { inline_keyboard: rows }, preferEdit);
 }
@@ -2721,7 +2696,7 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
 }
 
 bot.action(/^get_num_(.+)__(.+?)__(.*)$/, async (ctx) => {
-  await ctx.answerCbQuery('Assigning 3 numbers...');
+  await ctx.answerCbQuery('Assigning numbers...');
   await assignAndShowNumber(
     ctx,
     decodeURIComponent(ctx.match[1]),
@@ -2747,7 +2722,7 @@ bot.action(/^chg_num_(.+)__(.+?)__(.*)$/, async (ctx) => {
   if (!cHint || cHint === 'auto') {
     cHint = sess?.item?.countryName || sess?.countryName || '';
   }
-  await ctx.answerCbQuery('Fetching new 3 numbers in same country...');
+  await ctx.answerCbQuery('Fetching new numbers in same country...');
   await assignAndShowNumber(ctx, srv, rng, cHint, true);
 });
 
@@ -2954,15 +2929,10 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
     );
   }
 
-  const totalUnusedAcrossAll = availableCountries.reduce(
-    (acc, c) => acc + c.phones.length,
-    0
-  );
-
   const rows = [
     [
       {
-        text: `⚡ Import All Countries (${totalUnusedAcrossAll} Unused)`,
+        text: '⚡ Import All Countries',
         callback_data: `adm_sync_c_${encodeURIComponent('__ALL__')}`,
         style: 'success'
       }
@@ -2973,7 +2943,7 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
     const c1 = availableCountries[i];
     const row = [
       {
-        text: `${c1.countryLabel} (${c1.phones.length})`,
+        text: `${c1.countryLabel} (${c1.countryIso})`,
         callback_data: `adm_sync_c_${encodeURIComponent(c1.countryKey)}`,
         style: 'primary'
       }
@@ -2981,7 +2951,7 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
     if (availableCountries[i + 1]) {
       const c2 = availableCountries[i + 1];
       row.push({
-        text: `${c2.countryLabel} (${c2.phones.length})`,
+        text: `${c2.countryLabel} (${c2.countryIso})`,
         callback_data: `adm_sync_c_${encodeURIComponent(c2.countryKey)}`,
         style: 'primary'
       });
@@ -2992,7 +2962,6 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
 
   const text =
     `🔄 *SYNC UNUSED NUMBERS — ${pid.toUpperCase()}*\n` +
-    `🟦 *Countries:* *${availableCountries.length}* | *Total Unused:* *${totalUnusedAcrossAll}*\n` +
     `🟩 *Select a country to import into GET NUMBER or import all:*`;
 
   return sendCleanBoard(ctx, text, { inline_keyboard: rows }, true);
@@ -3009,13 +2978,8 @@ bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
       return showAdminBoardInReplyMenu(ctx, 'Sync session expired. Tap Sync Numbers again.');
     }
     const pid = getActiveSyncPanelId();
-    const totalCount = [...cache.values()].reduce(
-      (acc, b) => acc + b.phones.length,
-      0
-    );
     const text =
       `📲 *SELECT SERVICE FOR ALL COUNTRIES (${pid.toUpperCase()})*\n` +
-      `🟩 *Unused Numbers:* *${totalCount}*\n` +
       `🟦 *Choose a service below or tap Custom Service:*`;
 
     const markup = {
@@ -3043,10 +3007,8 @@ bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
   }
 
   const pid = normalizePanelId(bucket.panelId || 'panel1');
-  const qty = bucket.phones.length;
   const text =
-    `📲 *SELECT SERVICE FOR ${bucket.countryLabel.toUpperCase()} (${pid.toUpperCase()})*\n` +
-    `🟩 *Unused Numbers:* *${qty}*\n` +
+    `📲 *SELECT SERVICE FOR ${bucket.countryLabel.toUpperCase()} (${bucket.countryIso}) — ${pid.toUpperCase()}*\n` +
     `🟦 *Choose a service below or tap Custom Service:*`;
 
   const markup = {
@@ -3109,11 +3071,10 @@ bot.action(/^adm_sync_custom_(.+)$/, async (ctx) => {
     countryKey: cKey
   });
 
-  const qty = bucket.phones.length;
   return sendCleanBoard(
     ctx,
-    `✍️ *CUSTOM SERVICE — ${bucket.countryLabel}*\n` +
-      `🟩 *Type the service name for these ${qty} unused numbers*`,
+    `✍️ *CUSTOM SERVICE — ${bucket.countryLabel} (${bucket.countryIso})*\n` +
+      `🟩 *Type the service name for these unused numbers*`,
     { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_sync_c_${encodeURIComponent(cKey)}`, style: 'danger' }]] },
     true
   );
@@ -3464,6 +3425,7 @@ async function commitAddedNumbers(ctx, wiz) {
       panelId: pid,
       countryKey: cInfo.key,
       countryName: cInfo.name,
+      countryIso: cInfo.iso,
       countryLabel: cInfo.label,
       flag: cInfo.flag,
       range: resolvedRange,
@@ -3642,7 +3604,7 @@ bot.on('text', async (ctx) => {
       return sendCleanBoard(
         ctx,
         `➕ *ADD NUMBER (${pid.toUpperCase()}) — STEP 3/3 (UNLIMITED NUMBERS OR FILE)*\n` +
-          `🟦 *Service:* *${wiz.service}* | *Country:* *${cInfo.label}*\n` +
+          `🟦 *Service:* *${wiz.service}* | *Country:* *${cInfo.label} (${cInfo.iso})*\n` +
           `🟩 *Send unlimited numbers (one per line) or upload a \`.txt\` file*`,
         { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_open_${pid}`, style: 'danger' }]] },
         false
