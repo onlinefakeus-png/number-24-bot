@@ -186,6 +186,7 @@ const state = {
   otpReward: 0.55,
   minWithdraw: 50,
   users: [],
+  blockedUsers: [],
   balances: {},
   numberHistory: [],
   otpStats: { total: 0, byCountry: {} },
@@ -235,14 +236,6 @@ function getPanelApiToken(panelId = 'panel1') {
   return String(state.apiKey || IMS_DEFAULT_TOKEN || '').trim();
 }
 
-function getImsBaseUrl() {
-  return getPanelBaseUrl(getActiveSyncPanelId());
-}
-
-function getImsApiToken() {
-  return getPanelApiToken(getActiveSyncPanelId());
-}
-
 function maskImsToken(token) {
   const t = String(token || '').trim();
   if (!t) return 'Not Set';
@@ -253,8 +246,8 @@ function maskImsToken(token) {
 function isPanelConfigured(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
   const hasUrl = Boolean(getPanelBaseUrl(pid));
-  const hasKey = Boolean(getPanelApiToken(pid));
   if (pid === 'panel2') return Boolean(hasUrl);
+  const hasKey = Boolean(getPanelApiToken(pid));
   return Boolean(state.apiEnabled && hasUrl && hasKey);
 }
 
@@ -280,10 +273,6 @@ function getPanelEndpoints(panelId = getActiveSyncPanelId()) {
     cdrs: `${root}/cdrs`,
     messages: `${root}/messages`
   };
-}
-
-function getImsEndpoints() {
-  return getPanelEndpoints(getActiveSyncPanelId());
 }
 
 function buildPanelUrl(endpointUrl, extraParams = {}, panelId = 'panel1') {
@@ -314,14 +303,14 @@ function buildPanelUrl(endpointUrl, extraParams = {}, panelId = 'panel1') {
 
 async function paceImsRateLimit() {
   const now = Date.now();
-  const waitMs = Math.max(0, 120 - (now - lastImsCallTs));
+  const waitMs = Math.max(0, 90 - (now - lastImsCallTs));
   if (waitMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
   lastImsCallTs = Date.now();
 }
 
-async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 12000, panelId = 'panel1') {
+async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, panelId = 'panel1') {
   await paceImsRateLimit();
   const token = getPanelApiToken(panelId);
   const fullUrl = buildPanelUrl(endpointUrl, extraParams, panelId);
@@ -561,7 +550,7 @@ async function dbGet(dbPath) {
   if (!FIREBASE_DB_URL) return null;
   try {
     const safePath = sanitizeFirebasePath(dbPath);
-    const res = await axios.get(`${FIREBASE_DB_URL}/${safePath}.json`, { timeout: 10000 });
+    const res = await axios.get(`${FIREBASE_DB_URL}/${safePath}.json`, { timeout: 8000 });
     return res.data;
   } catch (e) {
     console.error('Firebase GET error:', e.response?.status || e.message);
@@ -575,7 +564,7 @@ async function dbPut(dbPath, data) {
     const safePath = sanitizeFirebasePath(dbPath);
     const body = JSON.stringify(data === undefined ? null : data);
     await axios.put(`${FIREBASE_DB_URL}/${safePath}.json`, body, {
-      timeout: 15000,
+      timeout: 10000,
       maxContentLength: Infinity,
       maxBodyLength: Infinity,
       headers: { 'Content-Type': 'application/json' }
@@ -590,6 +579,10 @@ async function dbPut(dbPath, data) {
 async function registerUser(userId) {
   if (!userId) return;
   const idStr = String(userId);
+  if (state.blockedUsers.includes(idStr)) {
+    state.blockedUsers = state.blockedUsers.filter((x) => x !== idStr);
+    await dbPut('users/blocked', state.blockedUsers);
+  }
   if (!state.users.includes(idStr)) {
     state.users.push(idStr);
     await dbPut('users/list', state.users);
@@ -598,6 +591,27 @@ async function registerUser(userId) {
     state.balances[idStr] = 0;
     await dbPut(`balances/${idStr}`, 0);
   }
+}
+
+async function markUserAsBlocked(userId) {
+  const idStr = String(userId || '').trim();
+  if (!idStr) return;
+  if (!state.blockedUsers.includes(idStr)) {
+    state.blockedUsers.push(idStr);
+    await dbPut('users/blocked', state.blockedUsers);
+  }
+}
+
+function getUserUsageCounts() {
+  const allIds = [...new Set([...(state.users || []), ...(state.blockedUsers || [])].map((x) => String(x).trim()).filter(Boolean))];
+  const blockedSet = new Set((state.blockedUsers || []).map((x) => String(x).trim()).filter(Boolean));
+  const blockedCount = blockedSet.size;
+  const activeCount = allIds.filter((id) => !blockedSet.has(id)).length;
+  return {
+    totalUsers: allIds.length,
+    activeUsers: activeCount,
+    blockedUsers: blockedCount
+  };
 }
 
 async function saveNumberToHistory(uid, item) {
@@ -626,7 +640,15 @@ async function rawSendMessage(chatId, text, reply_markup = null) {
     parse_mode: 'Markdown'
   };
   if (reply_markup) payload.reply_markup = reply_markup;
-  return bot.telegram.callApi('sendMessage', payload);
+  try {
+    return await bot.telegram.callApi('sendMessage', payload);
+  } catch (e) {
+    const msg = String(e?.message || '');
+    if (e?.response?.error_code === 403 || /bot was blocked by the user|user is deactivated/i.test(msg)) {
+      await markUserAsBlocked(chatId);
+    }
+    throw e;
+  }
 }
 
 async function rawEditMessageText(chatId, messageId, text, reply_markup = null) {
@@ -845,6 +867,54 @@ async function sendJoinGateBoard(ctx, missingMain = true, missingOtp = true, pre
   return sendCleanBoard(ctx, text, { inline_keyboard: rows }, preferEdit);
 }
 
+function getPanelRouteCandidates(panelId, kind = 'numbers') {
+  const root = getPanelBaseUrl(panelId);
+  if (!root) return [];
+  const noApiV1 = root.replace(/\/api\/v1$/i, '');
+
+  if (kind === 'ranges') {
+    return [
+      `${root}/ranges`,
+      `${root}/getranges`,
+      `${root}/active_ranges`,
+      `${noApiV1}/ranges`,
+      `${noApiV1}/getranges`,
+      `${noApiV1}/api/v1/ranges`
+    ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
+  }
+
+  if (kind === 'messages') {
+    return [
+      `${root}/messages`,
+      `${root}/sms`,
+      `${root}/getmessages`,
+      `${root}/get_messages`,
+      `${root}/inbox`,
+      `${root}/otp`,
+      `${root}/cdrs`,
+      `${noApiV1}/sms`,
+      `${noApiV1}/messages`,
+      `${noApiV1}/api/v1/sms`,
+      `${noApiV1}/api/v1/messages`
+    ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
+  }
+
+  return [
+    `${root}/numbers`,
+    `${root}/getnumbers`,
+    `${root}/get_numbers`,
+    `${root}/number/list`,
+    `${root}/sms/numbers`,
+    `${root}/stock`,
+    `${noApiV1}/numbers`,
+    `${noApiV1}/getnumbers`,
+    `${noApiV1}/get_numbers`,
+    `${noApiV1}/api/v1/numbers`,
+    `${noApiV1}/api/v1/getnumbers`,
+    root
+  ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
+}
+
 function normalizeActiveRangeList(rawData) {
   if (Array.isArray(rawData?.data?.active_ranges)) return rawData.data.active_ranges;
   if (Array.isArray(rawData?.active_ranges)) return rawData.active_ranges;
@@ -869,14 +939,13 @@ async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
   if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 15000) {
     return state.cachedRanges.items;
   }
-  const ep = getPanelEndpoints(pid);
-  const candidates = [ep.ranges, `${getPanelBaseUrl(pid)}/getranges`, `${getPanelBaseUrl(pid)}/active_ranges`].filter(Boolean);
+  const candidates = getPanelRouteCandidates(pid, 'ranges');
 
   for (const url of candidates) {
     try {
-      const res = await callPanelRequest(url, {}, 7000, pid);
+      const res = await callPanelRequest(url, {}, 5000, pid);
       const list = normalizeActiveRangeList(res.data);
-      if (list.length > 0 || url === ep.ranges) {
+      if (list.length > 0) {
         state.cachedRanges = { panelId: pid, items: list, ts: Date.now() };
         return list;
       }
@@ -889,18 +958,23 @@ async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
 async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) return null;
-  const ep = getPanelEndpoints(pid);
   const root = getPanelBaseUrl(pid);
-  const candidates = [ep.messages, ep.numbers, `${root}/sms`, `${root}/balance`, `${root}/getbalance`, root].filter(Boolean);
+  const candidates = [
+    ...getPanelRouteCandidates(pid, 'messages').slice(0, 3),
+    ...getPanelRouteCandidates(pid, 'numbers').slice(0, 3),
+    `${root}/balance`,
+    `${root}/getbalance`,
+    root
+  ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
 
   for (const url of candidates) {
     try {
-      const res = await callPanelRequest(url, { limit: 1 }, 6000, pid);
+      const res = await callPanelRequest(url, { limit: 1 }, 4500, pid);
       const d = res?.data;
       if (d !== undefined && d !== null) {
         const count = Number(d?.count ?? (Array.isArray(d?.records) ? d.records.length : Array.isArray(d?.data) ? d.data.length : 0));
         return {
-          panel: pid === 'panel2' ? 'Panel 2 (Universal)' : 'Panel 1 (IMS)',
+          panel: pid === 'panel2' ? 'Panel 2 (NXV / Universal)' : 'Panel 1 (IMS)',
           status: 'connected',
           recentMessagesChecked: count,
           balance: d?.balance ?? d?.data?.balance ?? null
@@ -982,94 +1056,90 @@ function extractPhoneFromRecord(rec) {
   ).trim();
 }
 
+async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pid = 'panel1', allRecords = [], seenPhones = new Set()) {
+  let afterCursor = '';
+  let pageNum = 1;
+  let totalFetchedOnEndpoint = 0;
+  const seenCursors = new Set();
+
+  while (true) {
+    const params = { limit: 500, ...baseParams };
+    if (afterCursor) {
+      params.after = afterCursor;
+    } else if (pageNum > 1) {
+      params.page = pageNum;
+      params.offset = totalFetchedOnEndpoint;
+      params.skip = totalFetchedOnEndpoint;
+    }
+
+    const res = await callPanelRequest(targetEndpoint, params, 8000, pid);
+    const data = res?.data || {};
+    const rawList = extractRecordsFromUniversalPayload(data);
+    if (!rawList.length) break;
+
+    let addedInPage = 0;
+    for (const rec of rawList) {
+      const candidatePhone = extractPhoneFromRecord(rec);
+      const norm = normalizePhone(candidatePhone);
+      if (!norm) continue;
+      const digits = norm.replace(/[^\d]/g, '');
+      if (seenPhones.has(digits)) continue;
+      seenPhones.add(digits);
+      addedInPage += 1;
+
+      if (typeof rec === 'object' && rec !== null) {
+        allRecords.push({ ...rec, number: norm, panelId: pid });
+      } else {
+        allRecords.push({ number: norm, panelId: pid });
+      }
+    }
+
+    totalFetchedOnEndpoint += rawList.length;
+
+    if (addedInPage === 0) {
+      break;
+    }
+
+    const nextCur = data?.nextCursor ?? data?.next_cursor ?? data?.cursor ?? '';
+    if (nextCur && !seenCursors.has(String(nextCur))) {
+      seenCursors.add(String(nextCur));
+      afterCursor = String(nextCur);
+      pageNum += 1;
+      continue;
+    }
+
+    const hasMoreFlag = Boolean(data?.hasMore ?? data?.has_more ?? false);
+    if (hasMoreFlag || rawList.length >= 100) {
+      pageNum += 1;
+      continue;
+    }
+
+    break;
+  }
+}
+
 async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) {
     return { records: [], error: `${pid === 'panel2' ? 'Panel 2' : 'Panel 1'} API URL or API Key is not configured` };
   }
 
-  const ep = getPanelEndpoints(pid);
-  const root = getPanelBaseUrl(pid);
   const endpointCandidates = pid === 'panel2'
-    ? [
-        ep.numbers,
-        `${root}/getnumbers`,
-        `${root}/get_numbers`,
-        `${root}/number/list`,
-        `${root}/sms/numbers`,
-        `${root}/stock`,
-        ep.ranges,
-        `${root}/getranges`,
-        `${root}/active_ranges`,
-        root
-      ].filter((u, idx, arr) => u && arr.indexOf(u) === idx)
-    : [ep.numbers, ep.ranges].filter(Boolean);
+    ? [...getPanelRouteCandidates(pid, 'numbers'), ...getPanelRouteCandidates(pid, 'ranges')]
+    : getPanelRouteCandidates(pid, 'numbers').slice(0, 2);
 
   const allRecords = [];
   const seenPhones = new Set();
   let lastError = '';
+  let workingNumEndpoint = '';
 
   for (const targetEndpoint of endpointCandidates) {
-    let afterCursor = '';
-    let pageNum = 1;
-    let totalFetchedOnEndpoint = 0;
-    const seenCursors = new Set();
-
     try {
-      while (true) {
-        const params = { limit: 1000 };
-        if (afterCursor) {
-          params.after = afterCursor;
-        } else if (pageNum > 1) {
-          params.page = pageNum;
-          params.offset = totalFetchedOnEndpoint;
-        }
-
-        const res = await callPanelRequest(targetEndpoint, params, 15000, pid);
-        const data = res?.data || {};
-        const rawList = extractRecordsFromUniversalPayload(data);
-        if (!rawList.length) break;
-
-        let addedInPage = 0;
-        for (const rec of rawList) {
-          const candidatePhone = extractPhoneFromRecord(rec);
-          const norm = normalizePhone(candidatePhone);
-          if (!norm) continue;
-          const digits = norm.replace(/[^\d]/g, '');
-          if (seenPhones.has(digits)) continue;
-          seenPhones.add(digits);
-          addedInPage += 1;
-
-          if (typeof rec === 'object' && rec !== null) {
-            allRecords.push({ ...rec, number: norm, panelId: pid });
-          } else {
-            allRecords.push({ number: norm, panelId: pid });
-          }
-        }
-
-        totalFetchedOnEndpoint += rawList.length;
-
-        if (addedInPage === 0) {
-          break;
-        }
-
-        const nextCur = data?.nextCursor ?? data?.next_cursor ?? data?.cursor ?? '';
-        if (nextCur && !seenCursors.has(String(nextCur))) {
-          seenCursors.add(String(nextCur));
-          afterCursor = String(nextCur);
-          pageNum += 1;
-          continue;
-        }
-
-        const hasMoreFlag = Boolean(data?.hasMore ?? data?.has_more ?? false);
-        if (hasMoreFlag || rawList.length >= 100) {
-          pageNum += 1;
-          continue;
-        }
-
-        break;
+      const beforeLen = allRecords.length;
+      await fetchPagedRecordsFromEndpoint(targetEndpoint, {}, pid, allRecords, seenPhones);
+      if (allRecords.length > beforeLen && !workingNumEndpoint) {
+        workingNumEndpoint = targetEndpoint;
       }
-
       if (allRecords.length > 0 && pid !== 'panel2') {
         break;
       }
@@ -1082,7 +1152,26 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
     }
   }
 
-  console.log(`[SYNC PANEL ${pid}] Fetched unlimited raw records: ${allRecords.length}`);
+  const rangeSweepEndpoint = workingNumEndpoint || getPanelRouteCandidates(pid, 'numbers')[0];
+  if (rangeSweepEndpoint) {
+    try {
+      state.cachedRanges = null;
+      const activeRanges = await fetchActiveRanges(pid);
+      const rangeNames = [...new Set(
+        activeRanges
+          .map((r) => String(r?.range || r?.rangeName || r?.range_name || r?.name || r?.prefix || r?.code || '').trim())
+          .filter(Boolean)
+      )];
+
+      for (const rngName of rangeNames.slice(0, 40)) {
+        try {
+          await fetchPagedRecordsFromEndpoint(rangeSweepEndpoint, { range: rngName }, pid, allRecords, seenPhones);
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  console.log(`[SYNC PANEL ${pid}] Fetched unlimited raw records across all ranges: ${allRecords.length}`);
   if (!allRecords.length && lastError) {
     console.error(`[SYNC PANEL ERR ${pid}]:`, lastError);
     return { records: [], error: String(lastError) };
@@ -1500,18 +1589,11 @@ async function fetchPanelMessagesRows(cleanDigits, panelId = 'panel1') {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) return [];
 
-  const ep = getPanelEndpoints(pid);
-  const root = getPanelBaseUrl(pid);
   const nowUtc = new Date();
   const fromIso = new Date(nowUtc.getTime() - 24 * 60 * 60 * 1000).toISOString();
   const toIso = new Date(nowUtc.getTime() + 60 * 60 * 1000).toISOString();
 
-  const endpointList = pid === 'panel2'
-    ? [ep.messages, `${root}/sms`, `${root}/getmessages`, `${root}/get_messages`, `${root}/inbox`, `${root}/otp`, `${root}/cdrs`].filter(
-        (u, idx, arr) => u && arr.indexOf(u) === idx
-      )
-    : [ep.messages];
-
+  const endpointList = getPanelRouteCandidates(pid, 'messages');
   const queryList = [
     { from: fromIso, to: toIso, number: cleanDigits, limit: 100 },
     { number: cleanDigits, limit: 100 },
@@ -1523,7 +1605,7 @@ async function fetchPanelMessagesRows(cleanDigits, panelId = 'panel1') {
   for (const endpointUrl of endpointList) {
     for (const params of queryList) {
       probeTasks.push(
-        callPanelRequest(endpointUrl, params, 5000, pid)
+        callPanelRequest(endpointUrl, params, 4500, pid)
           .then((res) => extractMessagesArrayFromPayload(res.data))
           .catch(() => [])
       );
@@ -1625,7 +1707,9 @@ async function deliverOtpToUserAndGroup(uid, item, rawOtp, options = {}) {
       ]
     };
 
-    await rawSendMessage(uid, userText, userMarkup);
+    try {
+      await rawSendMessage(uid, userText, userMarkup);
+    } catch (_) {}
   }
 
   const otpGroupTarget = String(state.otpGroupId || '').trim() || extractUsernameFromLink(state.otpGroupLink);
@@ -1710,7 +1794,7 @@ async function sendNewNumberNotificationToUsers(summary) {
   };
 
   const uniqueUsers = [...new Set(state.users.map((id) => String(id).trim()).filter(Boolean))];
-  const blockedOrDeadIds = new Set();
+  const newlyBlocked = new Set();
 
   for (const uid of uniqueUsers) {
     try {
@@ -1721,16 +1805,16 @@ async function sendNewNumberNotificationToUsers(summary) {
         e?.response?.error_code === 403 ||
         /bot was blocked by the user|user is deactivated|chat not found/i.test(msg)
       ) {
-        blockedOrDeadIds.add(uid);
+        newlyBlocked.add(uid);
       } else {
         console.error(`[NOTIFY ERR ${uid}]:`, msg);
       }
     }
   }
 
-  if (blockedOrDeadIds.size > 0) {
-    state.users = state.users.filter((id) => !blockedOrDeadIds.has(String(id).trim()));
-    await dbPut('users/list', state.users);
+  if (newlyBlocked.size > 0) {
+    state.blockedUsers = [...new Set([...state.blockedUsers, ...newlyBlocked])];
+    await dbPut('users/blocked', state.blockedUsers);
   }
 }
 
@@ -2062,6 +2146,7 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
   const totalNums = state.numberHistory.length;
   const totalOtps = state.otpStats.total;
   const unusedCustom = (state.customNumbers || []).filter((x) => !x.used).length;
+  const uStats = getUserUsageCounts();
   const apiStatusText = statusData?.status === 'connected'
     ? `Connected (${statusData.panel})`
     : 'Not Connected / Check URL & Key';
@@ -2069,9 +2154,10 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
   const text =
     (statusNote ? `🟨 *STATUS BOARD*\n🟩 *${statusNote}*\n\n` : '') +
     `🟦 *ADMIN CONTROL BOARD*\n` +
-    `🟩 *Users:* *${state.users.length}* | *Numbers:* *${totalNums}* | *OTPs:* *${totalOtps}*\n` +
-    `🟪 *Status:* *${apiStatusText}* | *Rate:* *৳${state.rewardEnabled ? rate : 0}*\n` +
-    `🟦 *Active Panel:* *${activePid === 'panel2' ? 'Panel 2 (Universal)' : 'Panel 1 (IMS)'}*\n` +
+    `🟩 *Active Users:* *${uStats.activeUsers}* | *Blocked:* *${uStats.blockedUsers}* (Total: *${uStats.totalUsers}*)\n` +
+    `🟪 *Numbers:* *${totalNums}* | *OTPs:* *${totalOtps}* | *Rate:* *৳${state.rewardEnabled ? rate : 0}*\n` +
+    `🟦 *Status:* *${apiStatusText}*\n` +
+    `🟦 *Active Panel:* *${activePid === 'panel2' ? 'Panel 2 (NXV / Universal)' : 'Panel 1 (IMS)'}*\n` +
     `🟦 *Panel 1 URL:* \`${getPanelBaseUrl('panel1') || 'Not Set'}\`\n` +
     `🟨 *Panel 1 Key:* \`${maskImsToken(getPanelApiToken('panel1'))}\`\n` +
     `🟪 *Panel 2 URL:* \`${getPanelBaseUrl('panel2') || 'Not Set'}\` (${p2Ready ? 'Ready' : 'Not Set'})\n` +
@@ -2100,7 +2186,7 @@ async function openSinglePanelManagerBoard(ctx, targetPanelId = 'panel1', prefer
   );
   const unusedPanel = panelPool.filter((x) => !x.used).length;
   const totalPanel = panelPool.length;
-  const title = pid === 'panel2' ? 'PANEL 2 (UNIVERSAL ADAPTER)' : 'PANEL 1 (IMS PANEL)';
+  const title = pid === 'panel2' ? 'PANEL 2 (NXV / UNIVERSAL ADAPTER)' : 'PANEL 1 (IMS PANEL)';
 
   const text =
     `⚙️ *${title}*\n` +
@@ -2653,7 +2739,7 @@ bot.action('adm_set_p2_url', async (ctx) => {
   await ctx.answerCbQuery();
   await sendCleanBoard(
     ctx,
-    `🌐 *SET PANEL 2 API URL*\n🟦 *Send Panel 2 API URL (IMS / Volt / UMS / NXV / Any)*`,
+    `🌐 *SET PANEL 2 API URL (NXV / ANY)*\n🟦 *Send Panel 2 Base/API URL (e.g. \`https://nxv.example.com/api/v1\`)*`,
     { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] },
     true
   );
@@ -2690,7 +2776,7 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   const pid = normalizePanelId(ctx.match[1]);
   state.activeSyncPanel = pid;
   await dbPut('config/activeSyncPanel', pid);
-  await ctx.answerCbQuery(`Syncing unlimited numbers from ${pid.toUpperCase()}...`);
+  await ctx.answerCbQuery(`Syncing all ranges from ${pid.toUpperCase()}...`);
 
   const fetched = await fetchPanelRawNumberRecords(pid);
   if (fetched.error) {
@@ -3064,10 +3150,13 @@ bot.hears(/^📣 Broadcast(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 
 bot.hears(/^👥 Stats(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  const uStats = getUserUsageCounts();
   const totalBal = Object.values(state.balances || {}).reduce((a, b) => a + Number(b || 0), 0).toFixed(2);
   const text =
     `🟦 *SYSTEM STATS BOARD*\n` +
-    `🟩 *Total Users:* *${state.users.length}*\n` +
+    `🟩 *Active Users:* *${uStats.activeUsers}*\n` +
+    `🟥 *Blocked Bot Users:* *${uStats.blockedUsers}*\n` +
+    `🟦 *Total Registered Users:* *${uStats.totalUsers}*\n` +
     `🟪 *Saved Numbers:* *${state.numberHistory.length}*\n` +
     `🟨 *Total OTPs:* *${state.otpStats.total}*\n` +
     `🟧 *User Balances Sum:* *${state.rewardEnabled ? totalBal : 0}*`;
@@ -3114,7 +3203,7 @@ bot.hears(/^🔗 Endpoints(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
     `• Messages (OTP): ${ep1.messages || 'Not Set'}\n` +
     `• Numbers (Sync): ${ep1.numbers || 'Not Set'}\n` +
     `• Ranges: ${ep1.ranges || 'Not Set'}\n\n` +
-    `🟪 *Panel 2 (Universal):*\n` +
+    `🟪 *Panel 2 (NXV / Universal):*\n` +
     `• Base URL: ${ep2.base || 'Not Set'}\n` +
     `• Auto-Fallback: /messages, /sms, /numbers, /getnumbers, /ranges`;
   await sendCleanBoard(ctx, text, getAdminPanelAsMainKeyboard());
@@ -3375,13 +3464,27 @@ bot.on('text', async (ctx) => {
     }
     if (mode === 'bcast') {
       let sent = 0;
+      const newlyBlocked = new Set();
       for (const u of state.users) {
         try {
           await rawSendMessage(u, `🟧 *ANNOUNCEMENT BOARD*\n🟦 *${txt}*`, getMainKeyboard(ADMIN_IDS.includes(Number(u))));
           sent++;
-        } catch (_) {}
+        } catch (e) {
+          const msg = String(e?.message || '');
+          if (e?.response?.error_code === 403 || /bot was blocked by the user|user is deactivated/i.test(msg)) {
+            newlyBlocked.add(String(u));
+          }
+        }
       }
-      return showAdminBoardInReplyMenu(ctx, `Broadcast sent to ${sent} users.`);
+      if (newlyBlocked.size > 0) {
+        state.blockedUsers = [...new Set([...state.blockedUsers, ...newlyBlocked])];
+        await dbPut('users/blocked', state.blockedUsers);
+      }
+      const uStats = getUserUsageCounts();
+      return showAdminBoardInReplyMenu(
+        ctx,
+        `Broadcast sent to ${sent} users. Active: ${uStats.activeUsers}, Blocked: ${uStats.blockedUsers}`
+      );
     }
   }
 
@@ -3412,11 +3515,12 @@ if (SELF_URL) {
 (async () => {
   if (FIREBASE_DB_URL) {
     const [
-      u, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, customPool,
+      u, blk, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, customPool,
       en, rngEn, rewEn, notifEn, shMode, jc,
       mLink, mId, oLink, oId, rLink, rId, own, vUsers
     ] = await Promise.all([
       dbGet('users/list'),
+      dbGet('users/blocked'),
       dbGet('balances'),
       dbGet('stats/otps'),
       dbGet('history/numbers'),
@@ -3442,6 +3546,7 @@ if (SELF_URL) {
       dbGet('verifiedUsers')
     ]);
     if (Array.isArray(u)) state.users = u;
+    if (Array.isArray(blk)) state.blockedUsers = blk;
     if (b && typeof b === 'object') state.balances = b;
     if (st && typeof st === 'object') {
       state.otpStats = { total: Number(st.total || 0), byCountry: st.byCountry || st.byRange || {} };
