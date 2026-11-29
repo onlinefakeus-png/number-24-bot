@@ -301,21 +301,22 @@ function buildPanelUrl(endpointUrl, extraParams = {}, panelId = 'panel1') {
   return url.toString();
 }
 
-async function paceImsRateLimit() {
+async function paceImsRateLimit(minGapMs = 220) {
   const now = Date.now();
-  const waitMs = Math.max(0, 90 - (now - lastImsCallTs));
+  const waitMs = Math.max(0, minGapMs - (now - lastImsCallTs));
   if (waitMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, waitMs));
   }
   lastImsCallTs = Date.now();
 }
 
-async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, panelId = 'panel1') {
-  await paceImsRateLimit();
+async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, panelId = 'panel1', method = 'get') {
+  await paceImsRateLimit(panelId === 'panel2' ? 140 : 220);
   const token = getPanelApiToken(panelId);
   const fullUrl = buildPanelUrl(endpointUrl, extraParams, panelId);
   const headers = {
-    Accept: 'application/json, text/plain, */*'
+    Accept: 'application/json, text/plain, */*',
+    'Content-Type': 'application/json'
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -323,10 +324,16 @@ async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, p
     headers['api-key'] = token;
     headers.apikey = token;
   }
-  return axios.get(fullUrl, {
-    timeout,
-    headers
-  });
+  if (String(method).toLowerCase() === 'post') {
+    const postBody = { ...extraParams };
+    if (token) {
+      postBody.api_key = postBody.api_key || token;
+      postBody.token = postBody.token || token;
+      postBody.key = postBody.key || token;
+    }
+    return axios.post(fullUrl, postBody, { timeout, headers });
+  }
+  return axios.get(fullUrl, { timeout, headers });
 }
 
 function buildCountryResultFromIso(iso, fallbackDial = '') {
@@ -871,15 +878,19 @@ function getPanelRouteCandidates(panelId, kind = 'numbers') {
   const root = getPanelBaseUrl(panelId);
   if (!root) return [];
   const noApiV1 = root.replace(/\/api\/v1$/i, '');
+  const noApi = noApiV1.replace(/\/api$/i, '');
 
   if (kind === 'ranges') {
     return [
       `${root}/ranges`,
       `${root}/getranges`,
+      `${root}/getRanges`,
       `${root}/active_ranges`,
       `${noApiV1}/ranges`,
       `${noApiV1}/getranges`,
-      `${noApiV1}/api/v1/ranges`
+      `${noApiV1}/api/v1/ranges`,
+      `${noApi}/api/ranges`,
+      `${noApi}/getRanges`
     ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
   }
 
@@ -889,28 +900,35 @@ function getPanelRouteCandidates(panelId, kind = 'numbers') {
       `${root}/sms`,
       `${root}/getmessages`,
       `${root}/get_messages`,
+      `${root}/getSms`,
       `${root}/inbox`,
       `${root}/otp`,
       `${root}/cdrs`,
       `${noApiV1}/sms`,
       `${noApiV1}/messages`,
       `${noApiV1}/api/v1/sms`,
-      `${noApiV1}/api/v1/messages`
+      `${noApiV1}/api/v1/messages`,
+      `${noApi}/api/sms`
     ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
   }
 
   return [
     `${root}/numbers`,
     `${root}/getnumbers`,
+    `${root}/getNumbers`,
     `${root}/get_numbers`,
     `${root}/number/list`,
     `${root}/sms/numbers`,
     `${root}/stock`,
     `${noApiV1}/numbers`,
     `${noApiV1}/getnumbers`,
+    `${noApiV1}/getNumbers`,
     `${noApiV1}/get_numbers`,
     `${noApiV1}/api/v1/numbers`,
     `${noApiV1}/api/v1/getnumbers`,
+    `${noApi}/api/numbers`,
+    `${noApi}/api/getNumbers`,
+    `${noApi}/getNumbers`,
     root
   ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
 }
@@ -919,6 +937,7 @@ function normalizeActiveRangeList(rawData) {
   if (Array.isArray(rawData?.data?.active_ranges)) return rawData.data.active_ranges;
   if (Array.isArray(rawData?.active_ranges)) return rawData.active_ranges;
   if (Array.isArray(rawData?.ranges)) return rawData.ranges;
+  if (Array.isArray(rawData?.result)) return rawData.result;
   if (Array.isArray(rawData?.data)) return rawData.data;
   if (Array.isArray(rawData)) return rawData;
   if (rawData && typeof rawData === 'object') {
@@ -936,20 +955,31 @@ function normalizeActiveRangeList(rawData) {
 async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) return [];
-  if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 15000) {
+  if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 10000) {
     return state.cachedRanges.items;
   }
   const candidates = getPanelRouteCandidates(pid, 'ranges');
 
   for (const url of candidates) {
     try {
-      const res = await callPanelRequest(url, {}, 5000, pid);
+      const res = await callPanelRequest(url, {}, 5000, pid, 'get');
       const list = normalizeActiveRangeList(res.data);
       if (list.length > 0) {
         state.cachedRanges = { panelId: pid, items: list, ts: Date.now() };
         return list;
       }
-    } catch (_) {}
+    } catch (_) {
+      if (pid === 'panel2') {
+        try {
+          const postRes = await callPanelRequest(url, {}, 5000, pid, 'post');
+          const postList = normalizeActiveRangeList(postRes.data);
+          if (postList.length > 0) {
+            state.cachedRanges = { panelId: pid, items: postList, ts: Date.now() };
+            return postList;
+          }
+        } catch (_) {}
+      }
+    }
   }
 
   return state.cachedRanges?.panelId === pid ? state.cachedRanges.items : [];
@@ -961,7 +991,7 @@ async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
   const root = getPanelBaseUrl(pid);
   const candidates = [
     ...getPanelRouteCandidates(pid, 'messages').slice(0, 3),
-    ...getPanelRouteCandidates(pid, 'numbers').slice(0, 3),
+    ...getPanelRouteCandidates(pid, 'numbers').slice(0, 4),
     `${root}/balance`,
     `${root}/getbalance`,
     root
@@ -969,7 +999,7 @@ async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
 
   for (const url of candidates) {
     try {
-      const res = await callPanelRequest(url, { limit: 1 }, 4500, pid);
+      const res = await callPanelRequest(url, { limit: 1 }, 4500, pid, 'get');
       const d = res?.data;
       if (d !== undefined && d !== null) {
         const count = Number(d?.count ?? (Array.isArray(d?.records) ? d.records.length : Array.isArray(d?.data) ? d.data.length : 0));
@@ -977,7 +1007,7 @@ async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
           panel: pid === 'panel2' ? 'Panel 2 (NXV / Universal)' : 'Panel 1 (IMS)',
           status: 'connected',
           recentMessagesChecked: count,
-          balance: d?.balance ?? d?.data?.balance ?? null
+          balance: d?.balance ?? d?.data?.balance ?? d?.result?.balance ?? null
         };
       }
     } catch (_) {}
@@ -1005,8 +1035,9 @@ function extractRecordsFromUniversalPayload(rawData, depth = 0) {
   }
 
   const keysToTry = [
-    'records', 'data', 'numbers', 'items', 'rows', 'list',
-    'results', 'dids', 'phones', 'stock', 'available', 'pool'
+    'records', 'data', 'numbers', 'available_numbers', 'phone_list',
+    'result', 'items', 'rows', 'list', 'results', 'dids', 'phones',
+    'stock', 'available', 'pool'
   ];
   for (const k of keysToTry) {
     if (rawData?.[k] !== undefined && rawData?.[k] !== null) {
@@ -1056,14 +1087,18 @@ function extractPhoneFromRecord(rec) {
   ).trim();
 }
 
-async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pid = 'panel1', allRecords = [], seenPhones = new Set()) {
+async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pid = 'panel1', allRecords = [], seenPhones = new Set(), method = 'get') {
   let afterCursor = '';
   let pageNum = 1;
   let totalFetchedOnEndpoint = 0;
   const seenCursors = new Set();
+  const maxPages = pid === 'panel2' ? 3 : 8;
 
-  while (true) {
-    const params = { limit: 500, ...baseParams };
+  while (pageNum <= maxPages) {
+    const params = { ...baseParams };
+    if (params.limit === undefined) {
+      params.limit = pid === 'panel2' ? 100 : 500;
+    }
     if (afterCursor) {
       params.after = afterCursor;
     } else if (pageNum > 1) {
@@ -1072,7 +1107,7 @@ async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pi
       params.skip = totalFetchedOnEndpoint;
     }
 
-    const res = await callPanelRequest(targetEndpoint, params, 8000, pid);
+    const res = await callPanelRequest(targetEndpoint, params, 7000, pid, method);
     const data = res?.data || {};
     const rawList = extractRecordsFromUniversalPayload(data);
     if (!rawList.length) break;
@@ -1132,13 +1167,31 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
   const seenPhones = new Set();
   let lastError = '';
   let workingNumEndpoint = '';
+  let workingMethod = 'get';
 
   for (const targetEndpoint of endpointCandidates) {
     try {
       const beforeLen = allRecords.length;
-      await fetchPagedRecordsFromEndpoint(targetEndpoint, {}, pid, allRecords, seenPhones);
+      await fetchPagedRecordsFromEndpoint(targetEndpoint, {}, pid, allRecords, seenPhones, 'get');
       if (allRecords.length > beforeLen && !workingNumEndpoint) {
         workingNumEndpoint = targetEndpoint;
+        workingMethod = 'get';
+      }
+      if (allRecords.length === beforeLen && pid === 'panel2') {
+        await fetchPagedRecordsFromEndpoint(targetEndpoint, { limit: undefined }, pid, allRecords, seenPhones, 'get');
+        if (allRecords.length > beforeLen && !workingNumEndpoint) {
+          workingNumEndpoint = targetEndpoint;
+          workingMethod = 'get';
+        }
+      }
+      if (allRecords.length === beforeLen && pid === 'panel2') {
+        try {
+          await fetchPagedRecordsFromEndpoint(targetEndpoint, {}, pid, allRecords, seenPhones, 'post');
+          if (allRecords.length > beforeLen && !workingNumEndpoint) {
+            workingNumEndpoint = targetEndpoint;
+            workingMethod = 'post';
+          }
+        } catch (_) {}
       }
       if (allRecords.length > 0 && pid !== 'panel2') {
         break;
@@ -1163,15 +1216,16 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
           .filter(Boolean)
       )];
 
-      for (const rngName of rangeNames.slice(0, 40)) {
+      const maxRanges = pid === 'panel2' ? 12 : 16;
+      for (const rngName of rangeNames.slice(0, maxRanges)) {
         try {
-          await fetchPagedRecordsFromEndpoint(rangeSweepEndpoint, { range: rngName }, pid, allRecords, seenPhones);
+          await fetchPagedRecordsFromEndpoint(rangeSweepEndpoint, { range: rngName }, pid, allRecords, seenPhones, workingMethod);
         } catch (_) {}
       }
     } catch (_) {}
   }
 
-  console.log(`[SYNC PANEL ${pid}] Fetched unlimited raw records across all ranges: ${allRecords.length}`);
+  console.log(`[SYNC PANEL ${pid}] Fetched raw records: ${allRecords.length}`);
   if (!allRecords.length && lastError) {
     console.error(`[SYNC PANEL ERR ${pid}]:`, lastError);
     return { records: [], error: String(lastError) };
@@ -1605,7 +1659,7 @@ async function fetchPanelMessagesRows(cleanDigits, panelId = 'panel1') {
   for (const endpointUrl of endpointList) {
     for (const params of queryList) {
       probeTasks.push(
-        callPanelRequest(endpointUrl, params, 4500, pid)
+        callPanelRequest(endpointUrl, params, 4500, pid, 'get')
           .then((res) => extractMessagesArrayFromPayload(res.data))
           .catch(() => [])
       );
@@ -2775,8 +2829,10 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   if (!ADMIN_IDS.includes(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   state.activeSyncPanel = pid;
+  state.cachedRanges = null;
+  state.pendingPanelSyncByCountry = new Map();
   await dbPut('config/activeSyncPanel', pid);
-  await ctx.answerCbQuery(`Syncing all ranges from ${pid.toUpperCase()}...`);
+  await ctx.answerCbQuery(`Syncing numbers from ${pid.toUpperCase()}...`);
 
   const fetched = await fetchPanelRawNumberRecords(pid);
   if (fetched.error) {
@@ -3205,7 +3261,7 @@ bot.hears(/^🔗 Endpoints(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
     `• Ranges: ${ep1.ranges || 'Not Set'}\n\n` +
     `🟪 *Panel 2 (NXV / Universal):*\n` +
     `• Base URL: ${ep2.base || 'Not Set'}\n` +
-    `• Auto-Fallback: /messages, /sms, /numbers, /getnumbers, /ranges`;
+    `• Auto-Fallback: /messages, /sms, /numbers, /getnumbers, /getNumbers, /ranges`;
   await sendCleanBoard(ctx, text, getAdminPanelAsMainKeyboard());
 });
 
