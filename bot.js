@@ -8,8 +8,9 @@ const FIREBASE_DB_URL = /^https?:\/\/.+/i.test(RAW_FIREBASE_URL) ? RAW_FIREBASE_
 const PORT = process.env.PORT || 10000;
 const SELF_URL = process.env.RENDER_EXTERNAL_URL || '';
 
-const ADMIN_IDS = [8771921458];
-const SUPPORT_TARGET_ID = 8771921458;
+const MAIN_ADMIN_ID = 8771921458;
+const BASE_ADMIN_IDS = [MAIN_ADMIN_ID];
+const SUPPORT_TARGET_ID = MAIN_ADMIN_ID;
 
 const IMS_DEFAULT_URL = String(process.env.IMS_BASE_URL || 'https://imssms.org/api/v1')
   .trim()
@@ -182,6 +183,7 @@ const state = {
   rangeGroupLink: process.env.RANGE_GROUP_LINK || 'https://t.me/nhbdofficial',
   rangeGroupId: process.env.RANGE_GROUP_ID || '',
   ownerContact: '@noobxvau',
+  extraAdmins: [],
   verifiedUsers: {},
   otpReward: 0.55,
   minWithdraw: 50,
@@ -205,6 +207,21 @@ const hitSnapshotsByKey = new Map();
 const deliveredOtpKeys = new Set();
 let lastImsCallTs = 0;
 let isOtpPollingRunning = false;
+
+function getAllAdminIds() {
+  const extra = Array.isArray(state.extraAdmins)
+    ? state.extraAdmins.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0 && n !== MAIN_ADMIN_ID)
+    : [];
+  return [...new Set([...BASE_ADMIN_IDS, ...extra])];
+}
+
+function isAnyAdmin(userId) {
+  return getAllAdminIds().includes(Number(userId));
+}
+
+function isMainOwner(userId) {
+  return Number(userId) === MAIN_ADMIN_ID;
+}
 
 function normalizePanelId(panelId) {
   return String(panelId || '').toLowerCase() === 'panel2' ? 'panel2' : 'panel1';
@@ -768,7 +785,7 @@ async function sendCleanBoard(ctx, text, reply_markup = null, preferEdit = false
   const userId = ctx.from?.id;
   const activeMsgId = ctx.callbackQuery?.message?.message_id || null;
   const incomingUserMsgId = ctx.message?.message_id || null;
-  const isAdmin = ADMIN_IDS.includes(Number(userId));
+  const isAdmin = isAnyAdmin(userId);
   const fallbackKb = getMainKeyboard(isAdmin);
 
   if (incomingUserMsgId && chatId) {
@@ -825,7 +842,7 @@ async function checkSingleGroupMember(chatIdOrUsername, userId) {
 
 async function verifyUserInTwoGroups(userId) {
   const idStr = String(userId);
-  if (!state.joinCheckEnabled || ADMIN_IDS.includes(Number(userId))) {
+  if (!state.joinCheckEnabled || isAnyAdmin(userId)) {
     return { ok: true, missingMain: false, missingOtp: false };
   }
 
@@ -955,7 +972,7 @@ function normalizeActiveRangeList(rawData) {
 async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) return [];
-  if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 10000) {
+  if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 8000) {
     return state.cachedRanges.items;
   }
   const candidates = getPanelRouteCandidates(pid, 'ranges');
@@ -1092,7 +1109,7 @@ async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pi
   let pageNum = 1;
   let totalFetchedOnEndpoint = 0;
   const seenCursors = new Set();
-  const maxPages = pid === 'panel2' ? 3 : 8;
+  const maxPages = pid === 'panel2' ? 4 : 12;
 
   while (pageNum <= maxPages) {
     const params = { ...baseParams };
@@ -1107,7 +1124,7 @@ async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pi
       params.skip = totalFetchedOnEndpoint;
     }
 
-    const res = await callPanelRequest(targetEndpoint, params, 7000, pid, method);
+    const res = await callPanelRequest(targetEndpoint, params, 8000, pid, method);
     const data = res?.data || {};
     const rawList = extractRecordsFromUniversalPayload(data);
     if (!rawList.length) break;
@@ -1161,7 +1178,7 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
 
   const endpointCandidates = pid === 'panel2'
     ? [...getPanelRouteCandidates(pid, 'numbers'), ...getPanelRouteCandidates(pid, 'ranges')]
-    : getPanelRouteCandidates(pid, 'numbers').slice(0, 2);
+    : getPanelRouteCandidates(pid, 'numbers').slice(0, 3);
 
   const allRecords = [];
   const seenPhones = new Set();
@@ -1193,9 +1210,6 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
           }
         } catch (_) {}
       }
-      if (allRecords.length > 0 && pid !== 'panel2') {
-        break;
-      }
     } catch (err) {
       lastError =
         err?.response?.data?.message ||
@@ -1212,11 +1226,11 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
       const activeRanges = await fetchActiveRanges(pid);
       const rangeNames = [...new Set(
         activeRanges
-          .map((r) => String(r?.range || r?.rangeName || r?.range_name || r?.name || r?.prefix || r?.code || '').trim())
+          .map((r) => String(r?.range || r?.rangeName || r?.range_name || r?.name || r?.prefix || r?.code || r?.country || '').trim())
           .filter(Boolean)
       )];
 
-      const maxRanges = pid === 'panel2' ? 12 : 16;
+      const maxRanges = pid === 'panel2' ? 15 : 25;
       for (const rngName of rangeNames.slice(0, maxRanges)) {
         try {
           await fetchPagedRecordsFromEndpoint(rangeSweepEndpoint, { range: rngName }, pid, allRecords, seenPhones, workingMethod);
@@ -2200,7 +2214,9 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
   const totalNums = state.numberHistory.length;
   const totalOtps = state.otpStats.total;
   const unusedCustom = (state.customNumbers || []).filter((x) => !x.used).length;
+  const usedCustom = (state.customNumbers || []).filter((x) => Boolean(x?.used)).length;
   const uStats = getUserUsageCounts();
+  const extraCount = (state.extraAdmins || []).length;
   const apiStatusText = statusData?.status === 'connected'
     ? `Connected (${statusData.panel})`
     : 'Not Connected / Check URL & Key';
@@ -2216,11 +2232,11 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
     `🟨 *Panel 1 Key:* \`${maskImsToken(getPanelApiToken('panel1'))}\`\n` +
     `🟪 *Panel 2 URL:* \`${getPanelBaseUrl('panel2') || 'Not Set'}\` (${p2Ready ? 'Ready' : 'Not Set'})\n` +
     `🟨 *Panel 2 Key:* \`${maskImsToken(getPanelApiToken('panel2'))}\`\n` +
-    `🟩 *Number Pool:* *${unusedCustom} Ready Numbers (Unlimited)*\n` +
+    `🟩 *Number Pool:* *${unusedCustom} Ready* | *${usedCustom} Used*\n` +
     `🟦 *Main:* \`${state.mainGroupLink}\` (\`${state.mainGroupId || 'No ID'}\`)\n` +
     `🟩 *OTP:* \`${state.otpGroupLink}\` (\`${state.otpGroupId || 'No ID'}\`)\n` +
     `🟪 *Range:* \`${state.rangeGroupLink}\` (\`${state.rangeGroupId || 'No ID'}\`)\n` +
-    `🟧 *Owner:* \`${state.ownerContact}\``;
+    `🟧 *Owner:* \`${state.ownerContact}\` (Extra Admins: *${extraCount}*)`;
 
   const sent = await rawSendMessage(ctx.chat.id, text, getAdminPanelAsMainKeyboard());
   if (ctx.from?.id && sent?.message_id) {
@@ -2239,6 +2255,7 @@ async function openSinglePanelManagerBoard(ctx, targetPanelId = 'panel1', prefer
     (x) => normalizePanelId(x?.panelId || 'panel1') === pid
   );
   const unusedPanel = panelPool.filter((x) => !x.used).length;
+  const usedPanel = panelPool.filter((x) => Boolean(x?.used)).length;
   const totalPanel = panelPool.length;
   const title = pid === 'panel2' ? 'PANEL 2 (NXV / UNIVERSAL ADAPTER)' : 'PANEL 1 (IMS PANEL)';
 
@@ -2246,7 +2263,7 @@ async function openSinglePanelManagerBoard(ctx, targetPanelId = 'panel1', prefer
     `⚙️ *${title}*\n` +
     `🟦 *API URL:* \`${getPanelBaseUrl(pid) || 'Not Set'}\`\n` +
     `🟨 *API Key:* \`${maskImsToken(getPanelApiToken(pid))}\`\n` +
-    `🟩 *${pid === 'panel2' ? 'Panel 2' : 'Panel 1'} Numbers:* *${unusedPanel} Ready / ${totalPanel} Total (Unlimited)*\n\n` +
+    `🟩 *${pid === 'panel2' ? 'Panel 2' : 'Panel 1'} Numbers:* *${unusedPanel} Ready / ${usedPanel} Used / ${totalPanel} Total*\n\n` +
     `Configure *API URL* & *API Key*, use *Add Number* or *Sync Numbers*, or *Delete Numbers* for this panel.`;
 
   const markup = {
@@ -2277,14 +2294,21 @@ async function openSinglePanelManagerBoard(ctx, targetPanelId = 'panel1', prefer
       ],
       [
         {
-          text: '🗑️ Delete Numbers',
-          callback_data: `adm_del_menu_${pid}`,
+          text: `🧹 Delete Used (${usedPanel})`,
+          callback_data: `adm_del_used_${pid}`,
           style: 'danger'
         },
         {
+          text: '🗑️ Delete Menu',
+          callback_data: `adm_del_menu_${pid}`,
+          style: 'danger'
+        }
+      ],
+      [
+        {
           text: '⬅️ Back to Admin',
           callback_data: 'adm_back_board',
-          style: 'danger'
+          style: 'primary'
         }
       ]
     ]
@@ -2310,6 +2334,7 @@ function groupCustomNumbersByServiceAndCountry(filterPanelId = null) {
         service: srv,
         total: 0,
         unused: 0,
+        used: 0,
         countries: new Map()
       });
     }
@@ -2317,19 +2342,22 @@ function groupCustomNumbersByServiceAndCountry(filterPanelId = null) {
     const srvObj = grouped.get(srv);
     srvObj.total += 1;
     if (!item.used) srvObj.unused += 1;
+    else srvObj.used += 1;
 
     if (!srvObj.countries.has(cKey)) {
       srvObj.countries.set(cKey, {
         countryKey: cKey,
         countryLabel: item.countryLabel || cInfo.label,
         total: 0,
-        unused: 0
+        unused: 0,
+        used: 0
       });
     }
 
     const cObj = srvObj.countries.get(cKey);
     cObj.total += 1;
     if (!item.used) cObj.unused += 1;
+    else cObj.used += 1;
   }
   return grouped;
 }
@@ -2337,6 +2365,10 @@ function groupCustomNumbersByServiceAndCountry(filterPanelId = null) {
 async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true) {
   const pid = normalizePanelId(panelId);
   const grouped = groupCustomNumbersByServiceAndCountry(pid);
+  const panelUsedCount = (state.customNumbers || []).filter(
+    (x) => normalizePanelId(x?.panelId || 'panel1') === pid && Boolean(x?.used)
+  ).length;
+
   if (!grouped.size) {
     return sendCleanBoard(
       ctx,
@@ -2349,10 +2381,18 @@ async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true)
   }
 
   const summaryLines = [];
-  const rows = [];
+  const rows = [
+    [
+      {
+        text: `🧹 Delete All Used Numbers (${panelUsedCount})`,
+        callback_data: `adm_del_used_${pid}`,
+        style: 'danger'
+      }
+    ]
+  ];
 
   for (const [srv, srvObj] of grouped.entries()) {
-    summaryLines.push(`🟦 *${srv}:* *${srvObj.total}* (*${srvObj.unused} Ready*)`);
+    summaryLines.push(`🟦 *${srv}:* *${srvObj.total}* (*${srvObj.unused} Ready / ${srvObj.used} Used*)`);
 
     rows.push([
       {
@@ -2388,10 +2428,46 @@ async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true)
 
   const text =
     `🗑️ *DELETE NUMBERS — ${pid.toUpperCase()}*\n` +
-    `🟨 *Select a service or country to delete numbers:*\n\n` +
+    `🟨 *Select used numbers, service, or country to delete:*\n\n` +
     summaryLines.join('\n');
 
   return sendCleanBoard(ctx, text, { inline_keyboard: rows }, preferEdit);
+}
+
+async function openOwnerManagerBoard(ctx, preferEdit = false) {
+  const extraList = Array.isArray(state.extraAdmins)
+    ? state.extraAdmins.map((id) => Number(id)).filter((n) => Number.isFinite(n) && n > 0 && n !== MAIN_ADMIN_ID)
+    : [];
+  const mainFlag = isMainOwner(ctx.from.id);
+
+  const lines = [
+    `👤 *OWNER & ADMIN MANAGER*`,
+    `🟧 *Owner Contact:* \`${state.ownerContact}\``,
+    `👑 *Main Owner ID:* \`${MAIN_ADMIN_ID}\``,
+    `👥 *Added Owners (${extraList.length}):* ${extraList.length ? extraList.map((id) => `\`${id}\``).join(', ') : '_None_'}`
+  ];
+
+  const rows = [];
+  if (mainFlag) {
+    rows.push([
+      { text: '➕ Add New Owner ID', callback_data: 'own_add_id', style: 'success' },
+      { text: '✏️ Edit Owner Tag', callback_data: 'own_set_tag', style: 'primary' }
+    ]);
+    for (const eid of extraList) {
+      rows.push([
+        {
+          text: `🗑️ Delete Owner ${eid}`,
+          callback_data: `own_del_id_${eid}`,
+          style: 'danger'
+        }
+      ]);
+    }
+  } else {
+    lines.push(`\n⚠️ _Only Main Owner can add or remove owners._`);
+  }
+  rows.push([{ text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'primary' }]);
+
+  return sendCleanBoard(ctx, lines.join('\n'), { inline_keyboard: rows }, preferEdit);
 }
 
 async function pollActiveSessionsForOtp() {
@@ -2478,7 +2554,7 @@ bot.command('getnumber', async (ctx) => {
 
 bot.start(async (ctx) => {
   await registerUser(ctx.from.id);
-  const isAdmin = ADMIN_IDS.includes(ctx.from.id);
+  const isAdmin = isAnyAdmin(ctx.from.id);
 
   if (!isAdmin && state.joinCheckEnabled) {
     const chk = await verifyUserInTwoGroups(ctx.from.id);
@@ -2517,7 +2593,7 @@ bot.action('verify_groups', async (ctx) => {
 
 bot.hears(/^🟢 GET NUMBER(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   await registerUser(ctx.from.id);
-  const isAdmin = ADMIN_IDS.includes(ctx.from.id);
+  const isAdmin = isAnyAdmin(ctx.from.id);
 
   if (!isAdmin && state.joinCheckEnabled) {
     const chk = await verifyUserInTwoGroups(ctx.from.id);
@@ -2741,22 +2817,22 @@ bot.hears(/^🩷 SUPPORT(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^💠 ADMIN PANEL(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   await showAdminBoardInReplyMenu(ctx);
 });
 
 bot.hears(/^⚙️ Panel 1(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   await openSinglePanelManagerBoard(ctx, 'panel1', false);
 });
 
 bot.hears(/^⚙️ Panel 2(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   await openSinglePanelManagerBoard(ctx, 'panel2', false);
 });
 
 bot.action(/^adm_open_(panel1|panel2)$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   state.adminWizard.delete(ctx.from.id);
   await ctx.answerCbQuery();
@@ -2764,7 +2840,7 @@ bot.action(/^adm_open_(panel1|panel2)$/, async (ctx) => {
 });
 
 bot.action('adm_set_baseurl', async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'baseurl', panelId: 'panel1' });
   await ctx.answerCbQuery();
   await sendCleanBoard(
@@ -2776,7 +2852,7 @@ bot.action('adm_set_baseurl', async (ctx) => {
 });
 
 bot.action('adm_set_apikey', async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'key', panelId: 'panel1' });
   await ctx.answerCbQuery();
   await sendCleanBoard(
@@ -2788,7 +2864,7 @@ bot.action('adm_set_apikey', async (ctx) => {
 });
 
 bot.action('adm_set_p2_url', async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'p2_url', panelId: 'panel2' });
   await ctx.answerCbQuery();
   await sendCleanBoard(
@@ -2800,7 +2876,7 @@ bot.action('adm_set_p2_url', async (ctx) => {
 });
 
 bot.action('adm_set_p2_key', async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'p2_key', panelId: 'panel2' });
   await ctx.answerCbQuery();
   await sendCleanBoard(
@@ -2812,7 +2888,7 @@ bot.action('adm_set_p2_key', async (ctx) => {
 });
 
 bot.action(/^adm_add_number_(panel1|panel2)$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   state.adminWizard.set(ctx.from.id, { step: 'add_num_service', panelId: pid });
   await ctx.answerCbQuery();
@@ -2826,13 +2902,13 @@ bot.action(/^adm_add_number_(panel1|panel2)$/, async (ctx) => {
 });
 
 bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   state.activeSyncPanel = pid;
   state.cachedRanges = null;
   state.pendingPanelSyncByCountry = new Map();
   await dbPut('config/activeSyncPanel', pid);
-  await ctx.answerCbQuery(`Syncing numbers from ${pid.toUpperCase()}...`);
+  await ctx.answerCbQuery(`Syncing all countries & numbers from ${pid.toUpperCase()}...`);
 
   const fetched = await fetchPanelRawNumberRecords(pid);
   if (fetched.error) {
@@ -2859,15 +2935,15 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
     );
   }
 
-  const totalNewAcrossAll = availableCountries.reduce(
-    (acc, c) => acc + (Array.isArray(c.newPhones) ? c.newPhones.length : c.phones.length),
+  const totalFetchedAcrossAll = availableCountries.reduce(
+    (acc, c) => acc + c.phones.length,
     0
   );
 
   const rows = [
     [
       {
-        text: `⚡ Import All Countries (${totalNewAcrossAll} New)`,
+        text: `⚡ Import All Countries (${totalFetchedAcrossAll} Numbers)`,
         callback_data: `adm_sync_c_${encodeURIComponent('__ALL__')}`,
         style: 'success'
       }
@@ -2876,19 +2952,17 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
 
   for (let i = 0; i < availableCountries.length; i += 2) {
     const c1 = availableCountries[i];
-    const c1New = Array.isArray(c1.newPhones) ? c1.newPhones.length : c1.phones.length;
     const row = [
       {
-        text: `${c1.countryLabel} (${c1New}/${c1.phones.length})`,
+        text: `${c1.countryLabel} (${c1.phones.length})`,
         callback_data: `adm_sync_c_${encodeURIComponent(c1.countryKey)}`,
         style: 'primary'
       }
     ];
     if (availableCountries[i + 1]) {
       const c2 = availableCountries[i + 1];
-      const c2New = Array.isArray(c2.newPhones) ? c2.newPhones.length : c2.phones.length;
       row.push({
-        text: `${c2.countryLabel} (${c2New}/${c2.phones.length})`,
+        text: `${c2.countryLabel} (${c2.phones.length})`,
         callback_data: `adm_sync_c_${encodeURIComponent(c2.countryKey)}`,
         style: 'primary'
       });
@@ -2898,15 +2972,15 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   rows.push([{ text: '⬅️ Back', callback_data: `adm_open_${pid}`, style: 'danger' }]);
 
   const text =
-    `🔄 *SYNC NUMBERS — ${pid.toUpperCase()} (UNLIMITED)*\n` +
-    `🟦 *Countries Found:* *${availableCountries.length}* (New / Total)\n` +
+    `🔄 *SYNC NUMBERS — ${pid.toUpperCase()} (ALL COUNTRIES)*\n` +
+    `🟦 *Countries Found:* *${availableCountries.length}* | *Total Numbers:* *${totalFetchedAcrossAll}*\n` +
     `🟩 *Select a country or import all countries at once:*`;
 
   return sendCleanBoard(ctx, text, { inline_keyboard: rows }, true);
 });
 
 bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const cKey = decodeURIComponent(ctx.match[1] || '');
   await ctx.answerCbQuery();
 
@@ -2916,13 +2990,13 @@ bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
       return showAdminBoardInReplyMenu(ctx, 'Sync session expired. Tap Sync Numbers again.');
     }
     const pid = getActiveSyncPanelId();
-    const totalNew = [...cache.values()].reduce(
-      (acc, b) => acc + (Array.isArray(b.newPhones) ? b.newPhones.length : b.phones.length),
+    const totalCount = [...cache.values()].reduce(
+      (acc, b) => acc + b.phones.length,
       0
     );
     const text =
       `📲 *SELECT SERVICE FOR ALL COUNTRIES (${pid.toUpperCase()})*\n` +
-      `🟩 *Total New Numbers:* *${totalNew}*\n` +
+      `🟩 *Total Numbers:* *${totalCount}*\n` +
       `🟦 *Choose a service below or tap Custom Service:*`;
 
     const markup = {
@@ -2950,10 +3024,10 @@ bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
   }
 
   const pid = normalizePanelId(bucket.panelId || 'panel1');
-  const newQty = Array.isArray(bucket.newPhones) ? bucket.newPhones.length : bucket.phones.length;
+  const qty = bucket.phones.length;
   const text =
     `📲 *SELECT SERVICE FOR ${bucket.countryLabel.toUpperCase()} (${pid.toUpperCase()})*\n` +
-    `🟩 *New Numbers:* *${newQty}* (Total fetched: *${bucket.phones.length}*)\n` +
+    `🟩 *Available Numbers:* *${qty}*\n` +
     `🟦 *Choose a service below or tap Custom Service:*`;
 
   const markup = {
@@ -2976,7 +3050,7 @@ bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
 });
 
 bot.action(/^adm_sync_s_(.+)__(.+)$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const cKey = decodeURIComponent(ctx.match[1] || '');
   const srv = decodeURIComponent(ctx.match[2] || 'Telegram');
   await ctx.answerCbQuery(`Importing into ${srv}...`);
@@ -2984,7 +3058,7 @@ bot.action(/^adm_sync_s_(.+)__(.+)$/, async (ctx) => {
 });
 
 bot.action(/^adm_sync_custom_(.+)$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const cKey = decodeURIComponent(ctx.match[1] || '');
   await ctx.answerCbQuery();
 
@@ -3016,7 +3090,7 @@ bot.action(/^adm_sync_custom_(.+)$/, async (ctx) => {
     countryKey: cKey
   });
 
-  const qty = Array.isArray(bucket.newPhones) ? bucket.newPhones.length : bucket.phones.length;
+  const qty = bucket.phones.length;
   return sendCleanBoard(
     ctx,
     `✍️ *CUSTOM SERVICE — ${bucket.countryLabel}*\n` +
@@ -3026,15 +3100,34 @@ bot.action(/^adm_sync_custom_(.+)$/, async (ctx) => {
   );
 });
 
+bot.action(/^adm_del_used_(panel1|panel2)$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  const pid = normalizePanelId(ctx.match[1]);
+  const beforeCount = (state.customNumbers || []).length;
+
+  state.customNumbers = (state.customNumbers || []).filter((x) => {
+    const itemPid = normalizePanelId(x?.panelId || 'panel1');
+    return !(itemPid === pid && Boolean(x?.used));
+  });
+  const removedCount = beforeCount - state.customNumbers.length;
+  await dbPut('customNumbers/list', state.customNumbers);
+
+  await ctx.answerCbQuery(`Deleted ${removedCount} used numbers`);
+  await showAdminBoardInReplyMenu(
+    ctx,
+    `Deleted ${removedCount} used numbers from ${pid.toUpperCase()}.`
+  );
+});
+
 bot.action(/^adm_del_menu_(panel1|panel2)$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   await ctx.answerCbQuery();
   await openDeleteNumbersMenu(ctx, pid, true);
 });
 
 bot.action(/^adm_del_srv_(panel1|panel2)__(.+)$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   const rawSrv = decodeURIComponent(ctx.match[2] || '').trim();
   const targetSrv = rawSrv.toLowerCase();
@@ -3056,7 +3149,7 @@ bot.action(/^adm_del_srv_(panel1|panel2)__(.+)$/, async (ctx) => {
 });
 
 bot.action(/^adm_del_sc_(panel1|panel2)__(.+)__(.+)$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   const rawSrv = decodeURIComponent(ctx.match[2] || '').trim();
   const rawCountryKey = decodeURIComponent(ctx.match[3] || '').trim();
@@ -3082,15 +3175,64 @@ bot.action(/^adm_del_sc_(panel1|panel2)__(.+)__(.+)$/, async (ctx) => {
   );
 });
 
+bot.action('own_add_id', async (ctx) => {
+  if (!isMainOwner(ctx.from.id)) {
+    return ctx.answerCbQuery('Only Main Owner can add new owners.', { show_alert: true });
+  }
+  state.adminWizard.set(ctx.from.id, { step: 'add_owner_id' });
+  await ctx.answerCbQuery();
+  await sendCleanBoard(
+    ctx,
+    `➕ *ADD NEW OWNER ID*\n🟦 *Send Telegram User ID of the new owner (numbers only)*`,
+    { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'own_back_menu', style: 'danger' }]] },
+    true
+  );
+});
+
+bot.action('own_set_tag', async (ctx) => {
+  if (!isMainOwner(ctx.from.id)) {
+    return ctx.answerCbQuery('Only Main Owner can edit owner contact.', { show_alert: true });
+  }
+  state.adminWizard.set(ctx.from.id, { step: 'owner' });
+  await ctx.answerCbQuery();
+  await sendCleanBoard(
+    ctx,
+    `✏️ *SET OWNER CONTACT*\n🟦 *Send new Owner username (@username)*`,
+    { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'own_back_menu', style: 'danger' }]] },
+    true
+  );
+});
+
+bot.action(/^own_del_id_(\d+)$/, async (ctx) => {
+  if (!isMainOwner(ctx.from.id)) {
+    return ctx.answerCbQuery('Only Main Owner can delete owners.', { show_alert: true });
+  }
+  const targetId = Number(ctx.match[1]);
+  if (targetId === MAIN_ADMIN_ID) {
+    return ctx.answerCbQuery('Main Owner cannot be deleted.', { show_alert: true });
+  }
+  state.extraAdmins = (state.extraAdmins || []).filter((id) => Number(id) !== targetId);
+  await dbPut('config/extraAdmins', state.extraAdmins);
+  await ctx.answerCbQuery(`Removed owner ${targetId}`);
+  await openOwnerManagerBoard(ctx, true);
+});
+
+bot.action('own_back_menu', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.adminWizard.delete(ctx.from.id);
+  await ctx.answerCbQuery();
+  await openOwnerManagerBoard(ctx, true);
+});
+
 bot.action('adm_back_board', async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.delete(ctx.from.id);
   await ctx.answerCbQuery();
   await showAdminBoardInReplyMenu(ctx);
 });
 
 bot.hears(/^⬅️ Main Menu(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.delete(ctx.from.id);
   await sendCleanBoard(
     ctx,
@@ -3100,7 +3242,7 @@ bot.hears(/^⬅️ Main Menu(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^🧪 Test SMS(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const sampleItem = {
     service: 'Telegram',
     range: '249',
@@ -3127,7 +3269,7 @@ bot.hears(/^🧪 Test SMS(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^(?:🟢 API: ON|🔴 API: OFF)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.apiEnabled = !state.apiEnabled;
   state.cachedRanges = null;
   state.cachedNumbers = null;
@@ -3136,54 +3278,53 @@ bot.hears(/^(?:🟢 API: ON|🔴 API: OFF)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) =>
 });
 
 bot.hears(/^🔢 Range: (?:ON|OFF)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.rangeEnabled = !state.rangeEnabled;
   await dbPut('config/rangeEnabled', state.rangeEnabled);
   await showAdminBoardInReplyMenu(ctx, state.rangeEnabled ? 'Range enabled.' : 'Range disabled.');
 });
 
 bot.hears(/^(?:💰 Reward: ON|⚪ Zero Mode)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.rewardEnabled = !state.rewardEnabled;
   await dbPut('config/rewardEnabled', state.rewardEnabled);
   await showAdminBoardInReplyMenu(ctx, state.rewardEnabled ? 'Reward enabled.' : 'Zero balance mode enabled.');
 });
 
 bot.hears(/^(?:🔔 Alert: ON|🔕 Alert: OFF)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.newNumberNotify = !state.newNumberNotify;
   await dbPut('config/newNumberNotify', state.newNumberNotify);
   await showAdminBoardInReplyMenu(ctx, state.newNumberNotify ? 'Stock & Hit Alerts enabled.' : 'Stock & Hit Alerts disabled.');
 });
 
 bot.hears(/^(?:📝 Mode: Short|📄 Mode: Long)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.shortMsgMode = !state.shortMsgMode;
   await dbPut('config/shortMsgMode', state.shortMsgMode);
   await showAdminBoardInReplyMenu(ctx, `OTP Group format: ${state.shortMsgMode ? 'Short' : 'Long'}`);
 });
 
 bot.hears(/^(?:🔒 Gate: ON|🔓 Gate: OFF)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.joinCheckEnabled = !state.joinCheckEnabled;
   await dbPut('config/joinCheckEnabled', state.joinCheckEnabled);
   await showAdminBoardInReplyMenu(ctx, state.joinCheckEnabled ? 'Join Gate enabled.' : 'Join Gate disabled.');
 });
 
 bot.hears(/^👤 Owner(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
-  state.adminWizard.set(ctx.from.id, { step: 'owner' });
-  await sendCleanBoard(ctx, '👤 *OWNER BOARD*\n🟦 *Send new Owner username (@username)*', getAdminPanelAsMainKeyboard());
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await openOwnerManagerBoard(ctx, false);
 });
 
 bot.hears(/^📢 Main Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'main_grp' });
   await sendCleanBoard(ctx, '📢 *MAIN GROUP BOARD*\n🟦 *Send Main Group link and Chat ID*', getAdminPanelAsMainKeyboard());
 });
 
 bot.hears(/^📩 OTP Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'otp_grp' });
   await sendCleanBoard(
     ctx,
@@ -3193,19 +3334,19 @@ bot.hears(/^📩 OTP Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^📡 Range Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'rng_grp' });
   await sendCleanBoard(ctx, '📡 *RANGE GROUP BOARD*\n🟦 *Send Range Group link and Chat ID*', getAdminPanelAsMainKeyboard());
 });
 
 bot.hears(/^📣 Broadcast(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'bcast' });
   await sendCleanBoard(ctx, '📣 *BROADCAST BOARD*\n🟨 *Type the broadcast message for all users*', getAdminPanelAsMainKeyboard());
 });
 
 bot.hears(/^👥 Stats(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const uStats = getUserUsageCounts();
   const totalBal = Object.values(state.balances || {}).reduce((a, b) => a + Number(b || 0), 0).toFixed(2);
   const text =
@@ -3220,7 +3361,7 @@ bot.hears(/^👥 Stats(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^🧪 Balance API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const activePid = getActiveSyncPanelId();
   const data = await fetchPanelBalanceRaw(activePid);
   const preview = JSON.stringify(data || { error: 'Panel API response unavailable' }, null, 2).slice(0, 1000);
@@ -3228,7 +3369,7 @@ bot.hears(/^🧪 Balance API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^📡 Range API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.cachedRanges = null;
   const list = await fetchActiveRanges(getActiveSyncPanelId());
   const preview = JSON.stringify(list.slice(0, 5), null, 2).slice(0, 1000);
@@ -3236,7 +3377,7 @@ bot.hears(/^📡 Range API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^📊 Num Status(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const st = await getPanelAndPoolNumberUsageStats();
 
   const customSection =
@@ -3250,7 +3391,7 @@ bot.hears(/^📊 Num Status(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^🔗 Endpoints(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const ep1 = getPanelEndpoints('panel1');
   const ep2 = getPanelEndpoints('panel2');
   const text =
@@ -3266,7 +3407,7 @@ bot.hears(/^🔗 Endpoints(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^🛡️ Info(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (!ADMIN_IDS.includes(ctx.from.id)) return;
+  if (!isAnyAdmin(ctx.from.id)) return;
   const text =
     `🛡️ *BOT INFO*\n\n` +
     `• Main Group: ${state.mainGroupLink}\n` +
@@ -3338,7 +3479,7 @@ async function commitAddedNumbers(ctx, wiz) {
 bot.on('document', async (ctx) => {
   const uid = ctx.from.id;
   await registerUser(uid);
-  if (!ADMIN_IDS.includes(uid) || !state.adminWizard.has(uid)) return;
+  if (!isAnyAdmin(uid) || !state.adminWizard.has(uid)) return;
 
   const wiz = state.adminWizard.get(uid);
   if (wiz.step !== 'add_num_numbers') return;
@@ -3387,7 +3528,7 @@ bot.on('text', async (ctx) => {
     return assignAndShowNumber(ctx, service, cleanRange, countryHint, false);
   }
 
-  if (ADMIN_IDS.includes(uid) && state.adminWizard.has(uid)) {
+  if (isAnyAdmin(uid) && state.adminWizard.has(uid)) {
     const wiz = state.adminWizard.get(uid);
     const mode = wiz.step;
     const pid = normalizePanelId(wiz.panelId || 'panel1');
@@ -3441,6 +3582,23 @@ bot.on('text', async (ctx) => {
       const cKey = wiz.countryKey;
       state.adminWizard.delete(uid);
       return commitSyncedCountryNumbers(ctx, cKey, txt);
+    }
+
+    if (mode === 'add_owner_id') {
+      state.adminWizard.delete(uid);
+      if (!isMainOwner(uid)) {
+        return showAdminBoardInReplyMenu(ctx, 'Only Main Owner can add new owners.');
+      }
+      const newId = Number(txt.replace(/[^\d]/g, ''));
+      if (!Number.isFinite(newId) || newId <= 0) {
+        return showAdminBoardInReplyMenu(ctx, 'Invalid Telegram User ID.');
+      }
+      if (newId === MAIN_ADMIN_ID) {
+        return showAdminBoardInReplyMenu(ctx, 'This ID is already Main Owner.');
+      }
+      state.extraAdmins = [...new Set([...(state.extraAdmins || []), newId])];
+      await dbPut('config/extraAdmins', state.extraAdmins);
+      return showAdminBoardInReplyMenu(ctx, `New owner added: ${newId}`);
     }
 
     if (mode === 'add_num_service') {
@@ -3523,7 +3681,7 @@ bot.on('text', async (ctx) => {
       const newlyBlocked = new Set();
       for (const u of state.users) {
         try {
-          await rawSendMessage(u, `🟧 *ANNOUNCEMENT BOARD*\n🟦 *${txt}*`, getMainKeyboard(ADMIN_IDS.includes(Number(u))));
+          await rawSendMessage(u, `🟧 *ANNOUNCEMENT BOARD*\n🟦 *${txt}*`, getMainKeyboard(isAnyAdmin(Number(u))));
           sent++;
         } catch (e) {
           const msg = String(e?.message || '');
@@ -3573,7 +3731,7 @@ if (SELF_URL) {
     const [
       u, blk, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, customPool,
       en, rngEn, rewEn, notifEn, shMode, jc,
-      mLink, mId, oLink, oId, rLink, rId, own, vUsers
+      mLink, mId, oLink, oId, rLink, rId, own, extraAdminsDb, vUsers
     ] = await Promise.all([
       dbGet('users/list'),
       dbGet('users/blocked'),
@@ -3599,6 +3757,7 @@ if (SELF_URL) {
       dbGet('config/rangeGroupLink'),
       dbGet('config/rangeGroupId'),
       dbGet('config/ownerContact'),
+      dbGet('config/extraAdmins'),
       dbGet('verifiedUsers')
     ]);
     if (Array.isArray(u)) state.users = u;
@@ -3627,6 +3786,9 @@ if (SELF_URL) {
     if (rLink) state.rangeGroupLink = rLink;
     if (rId) state.rangeGroupId = String(rId);
     if (own) state.ownerContact = String(own);
+    if (Array.isArray(extraAdminsDb)) {
+      state.extraAdmins = extraAdminsDb.map((id) => Number(id)).filter((n) => Number.isFinite(n) && n > 0 && n !== MAIN_ADMIN_ID);
+    }
     if (vUsers && typeof vUsers === 'object') state.verifiedUsers = vUsers;
   }
 
