@@ -263,15 +263,16 @@ async function paceImsRateLimit(minGapMs = 60) {
 
 async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, panelId = 'panel1', method = 'get') {
   await paceImsRateLimit(60);
-  const token = getPanelApiToken(panelId);
-  const fullUrl = buildPanelUrl(endpointUrl, extraParams, panelId);
+  const pid = normalizePanelId(panelId);
+  const token = getPanelApiToken(pid);
+  const fullUrl = buildPanelUrl(endpointUrl, extraParams, pid);
   const headers = { Accept: 'application/json, text/plain, */*', 'Content-Type': 'application/json' };
   if (token) {
     headers['x-api-key'] = token;
     headers['X-API-Key'] = token;
-    if (normalizePanelId(panelId) !== 'panel2') {
-      headers.Authorization = `Bearer ${token}`;
-      headers['api-key'] = token;
+    headers['api-key'] = token;
+    headers.Authorization = `Bearer ${token}`;
+    if (pid !== 'panel2') {
       headers.apikey = token;
     }
   }
@@ -689,21 +690,34 @@ function normalizeActiveRangeList(rawData) {
   return [];
 }
 
-async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
+async function fetchActiveRangesWithDebug(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
-  if (!isPanelConfigured(pid)) return [];
-  if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 15000) return state.cachedRanges.items;
+  if (!isPanelConfigured(pid)) {
+    return { items: [], debug: `Panel ${pid === 'panel2' ? '2' : '1'} API URL or API Key is not configured` };
+  }
+  if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 15000) {
+    return { items: state.cachedRanges.items, debug: 'cached' };
+  }
+  let lastErr = 'Empty response from range endpoints';
   for (const url of getPanelRouteCandidates(pid, 'ranges')) {
     try {
       const res = await callPanelRequest(url, {}, 8000, pid, 'get');
       const list = normalizeActiveRangeList(res.data);
-      if (list.length > 0) {
+      if (Array.isArray(list) && list.length > 0) {
         state.cachedRanges = { panelId: pid, items: list, ts: Date.now() };
-        return list;
+        return { items: list, debug: `OK (${url})` };
       }
-    } catch (_) {}
+      lastErr = `${url} -> HTTP ${res.status}, 0 items`;
+    } catch (err) {
+      lastErr = `${url} -> ${err.response?.status || err.message}`;
+    }
   }
-  return state.cachedRanges?.panelId === pid ? state.cachedRanges.items : [];
+  return { items: state.cachedRanges?.panelId === pid ? state.cachedRanges.items : [], debug: lastErr };
+}
+
+async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
+  const { items } = await fetchActiveRangesWithDebug(panelId);
+  return items;
 }
 
 function cleanServiceTitle(rawService) {
@@ -759,23 +773,42 @@ function formatCountryHitButtonLabel(bucket) {
   return `${bucket.flag} ${bucket.countryName} (${bucket.countryIso}) — ${bucket.hits} Hits`;
 }
 
-async function openPanel2SyncServiceMenu(ctx, preferEdit = true) {
-  const groupedBuckets = await getPanel2GroupedRangesWithHits(false);
+async function openPanel2SyncServiceMenu(ctx, preferEdit = true, debugReason = '') {
+  const groupedBuckets = await getPanel2GroupedRangesWithHits(true);
   if (!groupedBuckets.length) {
-    return sendCleanBoard(ctx, `🔄 *SYNC PANEL 2 (NXV SMS)*\n🟩 *No active ranges/services found. Check Panel 2 API URL/Key or Range API.*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, preferEdit);
+    const root = getPanelBaseUrl('panel2');
+    const tok = getPanelApiToken('panel2');
+    const details = [
+      `• URL: \`${root || 'Not Set'}\``,
+      `• Key: \`${maskImsToken(tok)}\``,
+      debugReason ? `• Reason: \`${debugReason}\`` : ''
+    ].filter(Boolean).join('\n');
+
+    return sendCleanBoard(
+      ctx,
+      `🔄 *SYNC PANEL 2 (NXV SMS)*\n🟩 *No active ranges/services found.*\n\n${details}`,
+      {
+        inline_keyboard: [
+          [{ text: '🔄 Retry Sync', callback_data: 'adm_sync_panel_panel2', style: 'success' }],
+          [{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]
+        ]
+      },
+      preferEdit
+    );
   }
+
   const services = getPanel2ServicesSummary(groupedBuckets);
   const rows = [];
   for (let i = 0; i < services.length; i += 2) {
     const s1 = services[i];
-    const row = [{ text: `🟢 ${s1.service} (${s1.totalHits} Hits)`, callback_data: `p2_srv_${encodeURIComponent(s1.service)}`, style: 'primary' }];
+    const row = [{ text: `🟢 ${s1.service} (${s1.totalHits} Hits)`, callback_data: `p2_srv_${encodeURIComponent(s1.service)}`.slice(0, 64), style: 'primary' }];
     if (services[i + 1]) {
       const s2 = services[i + 1];
-      row.push({ text: `🟢 ${s2.service} (${s2.totalHits} Hits)`, callback_data: `p2_srv_${encodeURIComponent(s2.service)}`, style: 'primary' });
+      row.push({ text: `🟢 ${s2.service} (${s2.totalHits} Hits)`, callback_data: `p2_srv_${encodeURIComponent(s2.service)}`.slice(0, 64), style: 'primary' });
     }
     rows.push(row);
   }
-  rows.push([{ text: `⚡ Send All (${groupedBuckets.length})`, callback_data: `p2_push_${encodeURIComponent('__ALL__')}`, style: 'success' }]);
+  rows.push([{ text: `⚡ Send All (${groupedBuckets.length})`, callback_data: 'p2_push___ALL__', style: 'success' }]);
   rows.push([{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]);
 
   const srvLines = services.map((s) => `• 🟢 *${s.service}* — *${s.countryCount}* Countries | *${s.totalHits} Hits*`).join('\n');
@@ -792,14 +825,14 @@ async function openPanel2ServiceCountriesMenu(ctx, serviceName, preferEdit = tru
   const rows = [];
   for (let i = 0; i < srvBuckets.length; i += 2) {
     const b1 = srvBuckets[i];
-    const row = [{ text: formatCountryHitButtonLabel(b1), callback_data: `p2_push_${encodeURIComponent(b1.key)}`, style: 'primary' }];
+    const row = [{ text: formatCountryHitButtonLabel(b1), callback_data: `p2_push_${encodeURIComponent(b1.key)}`.slice(0, 64), style: 'primary' }];
     if (srvBuckets[i + 1]) {
       const b2 = srvBuckets[i + 1];
-      row.push({ text: formatCountryHitButtonLabel(b2), callback_data: `p2_push_${encodeURIComponent(b2.key)}`, style: 'primary' });
+      row.push({ text: formatCountryHitButtonLabel(b2), callback_data: `p2_push_${encodeURIComponent(b2.key)}`.slice(0, 64), style: 'primary' });
     }
     rows.push(row);
   }
-  rows.push([{ text: `⚡ Send All ${cleanSrv} (${srvBuckets.length})`, callback_data: `p2_push_srv_${encodeURIComponent(cleanSrv)}`, style: 'success' }]);
+  rows.push([{ text: `⚡ Send All ${cleanSrv} (${srvBuckets.length})`, callback_data: `p2_push_srv_${encodeURIComponent(cleanSrv)}`.slice(0, 64), style: 'success' }]);
   rows.push([{ text: '⬅️ Back to Services', callback_data: 'p2_back_srv', style: 'danger' }]);
 
   const countryLines = srvBuckets.map((b) => `• ${b.flag} *${b.countryName}* (\`${b.countryIso}\`) — *${b.hits} Hits*`).join('\n');
@@ -814,7 +847,7 @@ async function sendNewNumberNotificationToUsers(summary) {
   const serviceName = summary.service || 'WhatsApp';
   const rangeVal = summary.range || 'auto';
   const text = `⚡ *New Stock Added to GET NUMBER!*\n• ${flag} *${countryName}* 🟢 *${serviceName}*\n🚀 _Grab now before stock runs out!_`;
-  const markup = { inline_keyboard: [[{ text: `${flag} ${countryName} (${cInfo.iso}) — ${serviceName} ↗`, callback_data: `notif_num_${encodeURIComponent(serviceName)}__${encodeURIComponent(rangeVal)}__${encodeURIComponent(countryName)}`, style: 'primary' }]] };
+  const markup = { inline_keyboard: [[{ text: `${flag} ${countryName} (${cInfo.iso}) — ${serviceName} ↗`, callback_data: `notif_num_${encodeURIComponent(serviceName)}__${encodeURIComponent(rangeVal)}__${encodeURIComponent(countryName)}`.slice(0, 64), style: 'primary' }]] };
   const newlyBlocked = new Set();
   await Promise.allSettled([...new Set(state.users.map((id) => String(id).trim()).filter(Boolean))].map(async (uid) => {
     try { await rawSendMessage(uid, text, markup); } catch (e) {
@@ -833,7 +866,7 @@ async function addPanel2BucketToGetNumber(ctx, targetSpec) {
     const srvTarget = String(targetSpec).slice(4).toLowerCase();
     targetBucket = buckets.filter((b) => b.service.toLowerCase() === srvTarget);
   } else {
-    targetBucket = buckets.filter((b) => b.key === targetSpec);
+    targetBucket = buckets.filter((b) => b.key === targetSpec || b.key.startsWith(String(targetSpec)));
   }
   if (!targetBucket.length) return showAdminBoardInReplyMenu(ctx, 'No Panel 2 service/country range found to send to GET NUMBER.');
   const existingList = Array.isArray(state.panel2SyncedRanges) ? state.panel2SyncedRanges : [];
@@ -1336,9 +1369,9 @@ function buildNumberCard(sess) {
     { text: sess.autoChecker !== false ? '🟢 Auto Checker On' : '⏸️ Auto Checker Off', callback_data: 'toggle_auto_chk', style: sess.autoChecker !== false ? 'success' : 'primary' },
     { text: sess.stripCC ? '🟢 Restore CC' : '❌ Remove CC', callback_data: 'toggle_cc', style: 'danger' }
   ]);
-  rows.push([{ text: '🔄 Change Number', callback_data: `chg_num_${encodeURIComponent(serviceName)}__auto__${encodeURIComponent(currentCountry)}`, style: 'danger' }]);
-  rows.push([{ text: '🔢 Set Range', callback_data: `ask_rng_${encodeURIComponent(serviceName)}`, style: 'primary' }]);
-  rows.push([{ text: '🌐 Change Country', callback_data: `pick_srv_${encodeURIComponent(serviceName)}`, style: 'primary' }]);
+  rows.push([{ text: '🔄 Change Number', callback_data: `chg_num_${encodeURIComponent(serviceName)}__auto__${encodeURIComponent(currentCountry)}`.slice(0, 64), style: 'danger' }]);
+  rows.push([{ text: '🔢 Set Range', callback_data: `ask_rng_${encodeURIComponent(serviceName)}`.slice(0, 64), style: 'primary' }]);
+  rows.push([{ text: '🌐 Change Country', callback_data: `pick_srv_${encodeURIComponent(serviceName)}`.slice(0, 64), style: 'primary' }]);
   if (state.otpGroupLink && /^https?:\/\//i.test(state.otpGroupLink)) rows.push([{ text: '📩 Otp Group', url: state.otpGroupLink }]);
   return { text, reply_markup: { inline_keyboard: rows } };
 }
@@ -1357,8 +1390,8 @@ async function openServiceMenu(ctx, preferEdit = false) {
   const serviceList = [...activeServices];
   const rows = [];
   for (let i = 0; i < serviceList.length; i += 2) {
-    const row = [{ text: `🟢 ${serviceList[i]}`, callback_data: `pick_srv_${encodeURIComponent(serviceList[i])}`, style: 'primary' }];
-    if (serviceList[i + 1]) row.push({ text: `🟢 ${serviceList[i + 1]}`, callback_data: `pick_srv_${encodeURIComponent(serviceList[i + 1])}`, style: 'primary' });
+    const row = [{ text: `🟢 ${serviceList[i]}`, callback_data: `pick_srv_${encodeURIComponent(serviceList[i])}`.slice(0, 64), style: 'primary' }];
+    if (serviceList[i + 1]) row.push({ text: `🟢 ${serviceList[i + 1]}`, callback_data: `pick_srv_${encodeURIComponent(serviceList[i + 1])}`.slice(0, 64), style: 'primary' });
     rows.push(row);
   }
   return sendCleanBoard(ctx, `📲 *Select a Service*\n🟢 *Select a service below*`, { inline_keyboard: rows }, preferEdit);
@@ -1385,15 +1418,15 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
     }
   }
   const countryList = [...seenCountries.values()].slice(0, 24);
-  const rows = [[{ text: '🌐 Auto Country', callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__auto`, style: 'success' }]];
+  const rows = [[{ text: '🌐 Auto Country', callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__auto`.slice(0, 64), style: 'success' }]];
   for (let i = 0; i < countryList.length; i += 2) {
     const c1 = countryList[i];
     const lbl1 = `${c1.flag || ''} ${c1.countryName} (${c1.iso})${c1.hits > 0 ? ` • ${c1.hits} Hits` : ''}`.trim();
-    const row = [{ text: lbl1, callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c1.countryName)}`, style: 'primary' }];
+    const row = [{ text: lbl1, callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c1.countryName)}`.slice(0, 64), style: 'primary' }];
     if (countryList[i + 1]) {
       const c2 = countryList[i + 1];
       const lbl2 = `${c2.flag || ''} ${c2.countryName} (${c2.iso})${c2.hits > 0 ? ` • ${c2.hits} Hits` : ''}`.trim();
-      row.push({ text: lbl2, callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c2.countryName)}`, style: 'primary' });
+      row.push({ text: lbl2, callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c2.countryName)}`.slice(0, 64), style: 'primary' });
     }
     rows.push(row);
   }
@@ -1504,12 +1537,12 @@ async function openDeleteNumbersMenu(ctx, panelId = 'panel1', preferEdit = true)
   }
   const rows = [[{ text: '🧹 Delete All Used Numbers', callback_data: `adm_del_used_${pid}`, style: 'danger' }]];
   for (const [srv, srvObj] of grouped.entries()) {
-    rows.push([{ text: `🗑️ All ${srv}`, callback_data: `adm_del_srv_${pid}__${encodeURIComponent(srv)}`, style: 'danger' }]);
+    rows.push([{ text: `🗑️ All ${srv}`, callback_data: `adm_del_srv_${pid}__${encodeURIComponent(srv)}`.slice(0, 64), style: 'danger' }]);
     const countryArr = [...srvObj.countries.values()];
     for (let i = 0; i < countryArr.length; i += 2) {
       const c1 = countryArr[i];
-      const row = [{ text: `🗑️ ${srv} • ${c1.countryLabel} (${c1.countryIso})`, callback_data: `adm_del_sc_${pid}__${encodeURIComponent(srv)}__${encodeURIComponent(c1.countryKey)}`, style: 'primary' }];
-      if (countryArr[i + 1]) row.push({ text: `🗑️ ${srv} • ${countryArr[i + 1].countryLabel} (${countryArr[i + 1].countryIso})`, callback_data: `adm_del_sc_${pid}__${encodeURIComponent(srv)}__${encodeURIComponent(countryArr[i + 1].countryKey)}`, style: 'primary' });
+      const row = [{ text: `🗑️ ${srv} • ${c1.countryLabel} (${c1.countryIso})`, callback_data: `adm_del_sc_${pid}__${encodeURIComponent(srv)}__${encodeURIComponent(c1.countryKey)}`.slice(0, 64), style: 'primary' }];
+      if (countryArr[i + 1]) row.push({ text: `🗑️ ${srv} • ${countryArr[i + 1].countryLabel} (${countryArr[i + 1].countryIso})`, callback_data: `adm_del_sc_${pid}__${encodeURIComponent(srv)}__${encodeURIComponent(countryArr[i + 1].countryKey)}`.slice(0, 64), style: 'primary' });
       rows.push(row);
     }
   }
@@ -1647,7 +1680,7 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
     const res = await requestGetNumberFromIms(cleanService, cleanRange, cleanCountry);
     if (!res || res.error || !res.phone) {
       return sendCleanBoard(ctx, `🟧 *NO NUMBER BOARD*\n🟦 *No active numbers available for ${cleanService}* ${cleanCountry && cleanCountry !== 'auto' ? `(${cleanCountry})` : ''}`, {
-        inline_keyboard: [[{ text: '🔢 Set Range', callback_data: `ask_rng_${encodeURIComponent(cleanService)}`, style: 'primary' }], [{ text: '🌐 Change Country', callback_data: `pick_srv_${encodeURIComponent(cleanService)}`, style: 'primary' }]]
+        inline_keyboard: [[{ text: '🔢 Set Range', callback_data: `ask_rng_${encodeURIComponent(cleanService)}`.slice(0, 64), style: 'primary' }], [{ text: '🌐 Change Country', callback_data: `pick_srv_${encodeURIComponent(cleanService)}`.slice(0, 64), style: 'primary' }]]
       }, preferEdit);
     }
     const sess = { item: res, items: res.items || [res], countryKey: res.countryKey || 'global', countryName: res.countryName || 'Global', stripCC: false, autoChecker: true, otpDelivered: false, otpValue: null, chatId: ctx.chat?.id, cardMsgId: null };
@@ -1755,8 +1788,9 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   await ctx.answerCbQuery(`Syncing ${pid.toUpperCase()}...`);
 
   if (pid === 'panel2') {
-    await getPanel2GroupedRangesWithHits(true);
-    return openPanel2SyncServiceMenu(ctx, true);
+    const { debug } = await fetchActiveRangesWithDebug('panel2');
+    state.cachedPanel2Grouped = null;
+    return openPanel2SyncServiceMenu(ctx, true, debug);
   }
 
   const fetched = await fetchPanelRawNumberRecords(pid);
@@ -1773,11 +1807,11 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   }
   state.pendingPanelSyncByCountry = filteredMap;
   if (!availableCountries.length) return sendCleanBoard(ctx, `🔄 *SYNC NEW NUMBERS (${pid.toUpperCase()})*\n🟩 *No new unadded numbers found on this panel.*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_open_${pid}`, style: 'danger' }]] }, true);
-  const rows = [[{ text: '⚡ Import All New', callback_data: `adm_sync_c_${encodeURIComponent('__ALL__')}`, style: 'success' }]];
+  const rows = [[{ text: '⚡ Import All New', callback_data: 'adm_sync_c___ALL__', style: 'success' }]];
   const formatSyncBtn = (c) => (c.isExistingCountry ? `${c.countryLabel} (${c.countryIso}) [+${c.phones.length} New]` : `${c.countryLabel} (${c.countryIso})`);
   for (let i = 0; i < availableCountries.length; i += 2) {
-    const row = [{ text: formatSyncBtn(availableCountries[i]), callback_data: `adm_sync_c_${encodeURIComponent(availableCountries[i].countryKey)}`, style: 'primary' }];
-    if (availableCountries[i + 1]) row.push({ text: formatSyncBtn(availableCountries[i + 1]), callback_data: `adm_sync_c_${encodeURIComponent(availableCountries[i + 1].countryKey)}`, style: 'primary' });
+    const row = [{ text: formatSyncBtn(availableCountries[i]), callback_data: `adm_sync_c_${encodeURIComponent(availableCountries[i].countryKey)}`.slice(0, 64), style: 'primary' }];
+    if (availableCountries[i + 1]) row.push({ text: formatSyncBtn(availableCountries[i + 1]), callback_data: `adm_sync_c_${encodeURIComponent(availableCountries[i + 1].countryKey)}`.slice(0, 64), style: 'primary' });
     rows.push(row);
   }
   rows.push([{ text: '⬅️ Back', callback_data: `adm_open_${pid}`, style: 'danger' }]);
@@ -1819,8 +1853,8 @@ bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
   const label = cKey === '__ALL__' ? 'ALL COUNTRIES' : `${state.pendingPanelSyncByCountry?.get(cKey)?.countryLabel || cKey}`;
   return sendCleanBoard(ctx, `📲 *SELECT SERVICE FOR ${label.toUpperCase()} (${pid.toUpperCase()})*\n🟦 *Choose a service below or tap Custom Service:*`, {
     inline_keyboard: [
-      [{ text: '🟢 Telegram', callback_data: `adm_sync_s_${encodeURIComponent(cKey)}__Telegram`, style: 'success' }, { text: '🟢 WhatsApp', callback_data: `adm_sync_s_${encodeURIComponent(cKey)}__WhatsApp`, style: 'success' }],
-      [{ text: '🔵 Facebook', callback_data: `adm_sync_s_${encodeURIComponent(cKey)}__Facebook`, style: 'primary' }, { text: '✍️ Custom Service', callback_data: `adm_sync_custom_${encodeURIComponent(cKey)}`, style: 'primary' }],
+      [{ text: '🟢 Telegram', callback_data: `adm_sync_s_${encodeURIComponent(cKey)}__Telegram`.slice(0, 64), style: 'success' }, { text: '🟢 WhatsApp', callback_data: `adm_sync_s_${encodeURIComponent(cKey)}__WhatsApp`.slice(0, 64), style: 'success' }],
+      [{ text: '🔵 Facebook', callback_data: `adm_sync_s_${encodeURIComponent(cKey)}__Facebook`.slice(0, 64), style: 'primary' }, { text: '✍️ Custom Service', callback_data: `adm_sync_custom_${encodeURIComponent(cKey)}`.slice(0, 64), style: 'primary' }],
       [{ text: '⬅️ Back to Countries', callback_data: `adm_sync_panel_${pid}`, style: 'danger' }]
     ]
   }, true);
@@ -1833,7 +1867,7 @@ bot.action(/^adm_sync_custom_(.+)$/, async (ctx) => {
   const cKey = decodeURIComponent(ctx.match[1] || '');
   await ctx.answerCbQuery();
   state.adminWizard.set(ctx.from.id, { step: 'sync_custom_service', countryKey: cKey });
-  return sendCleanBoard(ctx, `✍️ *CUSTOM SERVICE*\n🟩 *Type the service name for these new numbers*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_sync_c_${encodeURIComponent(cKey)}`, style: 'danger' }]] }, true);
+  return sendCleanBoard(ctx, `✍️ *CUSTOM SERVICE*\n🟩 *Type the service name for these new numbers*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_sync_c_${encodeURIComponent(cKey)}`.slice(0, 64), style: 'danger' }]] }, true);
 });
 
 bot.action(/^adm_del_used_(panel1|panel2)$/, async (ctx) => {
@@ -1963,8 +1997,8 @@ bot.hears(/^🧪 Balance API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 bot.hears(/^📡 Range API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   state.cachedRanges = null; state.cachedPanel2Grouped = null;
-  const list = await fetchActiveRanges(getActiveSyncPanelId());
-  await sendCleanBoard(ctx, `📡 *ACTIVE RANGES (${list.length}) BOARD*\n🟪 \`${JSON.stringify(list.slice(0, 5), null, 2).slice(0, 1000)}\``, getAdminPanelAsMainKeyboard());
+  const { items, debug } = await fetchActiveRangesWithDebug(getActiveSyncPanelId());
+  await sendCleanBoard(ctx, `📡 *ACTIVE RANGES (${items.length}) BOARD*\n🟨 *Debug:* \`${debug}\`\n🟪 \`${JSON.stringify(items.slice(0, 5), null, 2).slice(0, 900)}\``, getAdminPanelAsMainKeyboard());
 });
 
 bot.hears(/^📊 Num Status(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
