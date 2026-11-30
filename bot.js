@@ -26,7 +26,7 @@ const PANEL2_DEFAULT_TOKEN = String(
 
 const TWENTY_MIN_MS = 20 * 60 * 1000;
 const TEN_MIN_MS = 10 * 60 * 1000;
-const OTP_POLL_MS = 3000;
+const OTP_POLL_MS = 4000;
 
 if (!BOT_TOKEN) {
   console.error('BOT_TOKEN missing');
@@ -34,6 +34,12 @@ if (!BOT_TOKEN) {
 }
 
 const bot = new Telegraf(BOT_TOKEN);
+
+const httpClient = axios.create({
+  timeout: 5500,
+  maxContentLength: 20 * 1024 * 1024,
+  maxBodyLength: 20 * 1024 * 1024
+});
 
 const regionNamesEn =
   typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
@@ -205,6 +211,7 @@ const state = {
   adminWizard: new Map(),
   pendingPanelSyncByCountry: new Map(),
   cachedRanges: null,
+  cachedPanel2Grouped: null,
   cachedNumbers: null
 };
 
@@ -343,7 +350,7 @@ function buildPanelUrl(endpointUrl, extraParams = {}, panelId = 'panel1') {
   return url.toString();
 }
 
-async function paceImsRateLimit(minGapMs = 150) {
+async function paceImsRateLimit(minGapMs = 60) {
   const now = Date.now();
   const waitMs = Math.max(0, minGapMs - (now - lastImsCallTs));
   if (waitMs > 0) {
@@ -352,8 +359,8 @@ async function paceImsRateLimit(minGapMs = 150) {
   lastImsCallTs = Date.now();
 }
 
-async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, panelId = 'panel1', method = 'get') {
-  await paceImsRateLimit(panelId === 'panel2' ? 120 : 150);
+async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 5500, panelId = 'panel1', method = 'get') {
+  await paceImsRateLimit(60);
   const token = getPanelApiToken(panelId);
   const fullUrl = buildPanelUrl(endpointUrl, extraParams, panelId);
   const headers = {
@@ -374,9 +381,9 @@ async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, p
     if (token) {
       postBody.api_key = postBody.api_key || token;
     }
-    return axios.post(fullUrl, postBody, { timeout, headers });
+    return httpClient.post(fullUrl, postBody, { timeout, headers });
   }
-  return axios.get(fullUrl, { timeout, headers });
+  return httpClient.get(fullUrl, { timeout, headers });
 }
 
 function buildCountryResultFromIso(iso, fallbackDial = '') {
@@ -449,7 +456,10 @@ function resolveCountryInfo(primaryInput, secondaryInput = '') {
 }
 
 function normalizePhone(raw) {
-  let digits = String(raw || '').replace(/[^\d]/g, '');
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/[xX*]{2,}/.test(s)) return null;
+  let digits = s.replace(/[^\d]/g, '');
   if (digits.startsWith('00') && digits.length > 8) {
     digits = digits.slice(2);
   }
@@ -576,17 +586,31 @@ function getServiceShortTag(service) {
 }
 
 function extractHitsValue(r) {
-  const raw =
-    r?.hits ??
-    r?.hit ??
-    r?.hitCount ??
-    r?.hit_count ??
-    r?.totalHits ??
-    r?.traffic ??
-    r?.clicks ??
-    0;
-  const num = Number(raw);
-  return Number.isFinite(num) && num >= 0 ? num : 0;
+  if (!r || typeof r !== 'object') return 0;
+  const candidates = [
+    r.hits,
+    r.hit,
+    r.hitCount,
+    r.hit_count,
+    r.totalHits,
+    r.total_hits,
+    r.count,
+    r.total,
+    r.traffic,
+    r.clicks,
+    r.available,
+    r.active,
+    r.data?.hits,
+    r.data?.hit,
+    r.data?.count
+  ];
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null || raw === '') continue;
+    const cleaned = String(raw).replace(/[^\d.]/g, '');
+    const num = Number(cleaned);
+    if (Number.isFinite(num) && num >= 0) return Math.round(num);
+  }
+  return 0;
 }
 
 function sanitizeFirebasePath(dbPath) {
@@ -600,7 +624,7 @@ async function dbGet(dbPath) {
   if (!FIREBASE_DB_URL) return null;
   try {
     const safePath = sanitizeFirebasePath(dbPath);
-    const res = await axios.get(`${FIREBASE_DB_URL}/${safePath}.json`, { timeout: 8000 });
+    const res = await httpClient.get(`${FIREBASE_DB_URL}/${safePath}.json`, { timeout: 6000 });
     return res.data;
   } catch (e) {
     console.error('Firebase GET error:', e.response?.status || e.message);
@@ -613,10 +637,8 @@ async function dbPut(dbPath, data) {
   try {
     const safePath = sanitizeFirebasePath(dbPath);
     const body = JSON.stringify(data === undefined ? null : data);
-    await axios.put(`${FIREBASE_DB_URL}/${safePath}.json`, body, {
-      timeout: 10000,
-      maxContentLength: Infinity,
-      maxBodyLength: Infinity,
+    await httpClient.put(`${FIREBASE_DB_URL}/${safePath}.json`, body, {
+      timeout: 7000,
       headers: { 'Content-Type': 'application/json' }
     });
     return true;
@@ -629,17 +651,24 @@ async function dbPut(dbPath, data) {
 async function registerUser(userId) {
   if (!userId) return;
   const idStr = String(userId);
+  let dirty = false;
   if (state.blockedUsers.includes(idStr)) {
     state.blockedUsers = state.blockedUsers.filter((x) => x !== idStr);
-    await dbPut('users/blocked', state.blockedUsers);
+    dirty = true;
   }
   if (!state.users.includes(idStr)) {
     state.users.push(idStr);
-    await dbPut('users/list', state.users);
+    dirty = true;
   }
   if (state.balances[idStr] === undefined) {
     state.balances[idStr] = 0;
     await dbPut(`balances/${idStr}`, 0);
+  }
+  if (dirty) {
+    await Promise.allSettled([
+      dbPut('users/list', state.users),
+      dbPut('users/blocked', state.blockedUsers)
+    ]);
   }
 }
 
@@ -667,6 +696,7 @@ function getUserUsageCounts() {
 async function saveNumberToHistory(uid, item) {
   const list = Array.isArray(item.items) && item.items.length ? item.items : [item];
   for (const sub of list) {
+    if (!sub?.phone || /[xX*]{2,}/.test(String(sub.phone))) continue;
     const entry = {
       uid: String(uid),
       service: sub.service,
@@ -678,7 +708,7 @@ async function saveNumberToHistory(uid, item) {
       countryKey: sub.countryKey || resolveCountryInfo(sub.phone, sub.countryName).key,
       time: new Date().toISOString()
     };
-    state.numberHistory = [entry, ...state.numberHistory.filter((x) => x.phone !== sub.phone)];
+    state.numberHistory = [entry, ...state.numberHistory.filter((x) => x.phone !== sub.phone)].slice(0, 500);
   }
   await dbPut('history/numbers', state.numberHistory);
 }
@@ -798,10 +828,11 @@ async function clearPreviousBoards(chatId, userId, keepMsgId = null) {
   const lastMsg = state.lastBotBoardMsg.get(userId);
   const allIds = [...new Set([...tracked, lastMsg].filter(Boolean))];
 
-  for (const mid of allIds) {
-    if (keepMsgId && Number(mid) === Number(keepMsgId)) continue;
-    await rawDeleteMessage(chatId, mid);
-  }
+  await Promise.allSettled(
+    allIds
+      .filter((mid) => !(keepMsgId && Number(mid) === Number(keepMsgId)))
+      .map((mid) => rawDeleteMessage(chatId, mid))
+  );
   state.userBoardHistory.set(key, keepMsgId ? [Number(keepMsgId)] : []);
   if (!keepMsgId) state.lastBotBoardMsg.delete(userId);
 }
@@ -815,7 +846,7 @@ async function sendCleanBoard(ctx, text, reply_markup = null, preferEdit = false
   const fallbackKb = getMainKeyboard(isAdmin);
 
   if (incomingUserMsgId && chatId) {
-    await rawDeleteMessage(chatId, incomingUserMsgId);
+    rawDeleteMessage(chatId, incomingUserMsgId).catch(() => {});
   }
 
   if (activeMsgId && preferEdit && chatId) {
@@ -875,8 +906,10 @@ async function verifyUserInTwoGroups(userId) {
   const mainTarget = String(state.mainGroupId || '').trim() || extractUsernameFromLink(state.mainGroupLink);
   const otpTarget = String(state.otpGroupId || '').trim() || extractUsernameFromLink(state.otpGroupLink);
 
-  const mainRes = mainTarget ? await checkSingleGroupMember(mainTarget, userId) : null;
-  const otpRes = otpTarget ? await checkSingleGroupMember(otpTarget, userId) : null;
+  const [mainRes, otpRes] = await Promise.all([
+    mainTarget ? checkSingleGroupMember(mainTarget, userId) : Promise.resolve(null),
+    otpTarget ? checkSingleGroupMember(otpTarget, userId) : Promise.resolve(null)
+  ]);
 
   if (mainRes === false || otpRes === false) {
     return {
@@ -953,10 +986,7 @@ function getPanelRouteCandidates(panelId, kind = 'numbers') {
       `${root}/getRanges`,
       `${root}/active_ranges`,
       `${noApiV1}/ranges`,
-      `${noApiV1}/getranges`,
-      `${noApiV1}/api/v1/ranges`,
-      `${noApi}/api/ranges`,
-      `${noApi}/getRanges`
+      `${noApi}/api/ranges`
     ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
   }
 
@@ -965,37 +995,16 @@ function getPanelRouteCandidates(panelId, kind = 'numbers') {
       `${root}/messages`,
       `${root}/sms`,
       `${root}/getmessages`,
-      `${root}/get_messages`,
-      `${root}/getSms`,
-      `${root}/inbox`,
       `${root}/otp`,
-      `${root}/cdrs`,
-      `${noApiV1}/sms`,
-      `${noApiV1}/messages`,
-      `${noApiV1}/api/v1/sms`,
-      `${noApiV1}/api/v1/messages`,
-      `${noApi}/api/sms`
+      `${noApiV1}/messages`
     ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
   }
 
   return [
     `${root}/numbers`,
     `${root}/getnumbers`,
-    `${root}/getNumbers`,
     `${root}/get_numbers`,
-    `${root}/number/list`,
-    `${root}/sms/numbers`,
-    `${root}/stock`,
-    `${noApiV1}/numbers`,
-    `${noApiV1}/getnumbers`,
-    `${noApiV1}/getNumbers`,
-    `${noApiV1}/get_numbers`,
-    `${noApiV1}/api/v1/numbers`,
-    `${noApiV1}/api/v1/getnumbers`,
-    `${noApi}/api/numbers`,
-    `${noApi}/api/getNumbers`,
-    `${noApi}/getNumbers`,
-    root
+    `${noApiV1}/numbers`
   ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
 }
 
@@ -1021,14 +1030,14 @@ function normalizeActiveRangeList(rawData) {
 async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) return [];
-  if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 8000) {
+  if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 15000) {
     return state.cachedRanges.items;
   }
   const candidates = getPanelRouteCandidates(pid, 'ranges');
 
   for (const url of candidates) {
     try {
-      const res = await callPanelRequest(url, {}, 6000, pid, 'get');
+      const res = await callPanelRequest(url, {}, 4500, pid, 'get');
       const list = normalizeActiveRangeList(res.data);
       if (list.length > 0) {
         state.cachedRanges = { panelId: pid, items: list, ts: Date.now() };
@@ -1040,15 +1049,19 @@ async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
   return state.cachedRanges?.panelId === pid ? state.cachedRanges.items : [];
 }
 
-async function getPanel2GroupedRangesWithHits() {
+async function getPanel2GroupedRangesWithHits(forceRefresh = false) {
   if (!isPanelConfigured('panel2')) return [];
+  if (!forceRefresh && state.cachedPanel2Grouped && Date.now() - state.cachedPanel2Grouped.ts < 15000) {
+    return state.cachedPanel2Grouped.items;
+  }
+
   const rawList = await fetchActiveRanges('panel2');
   const map = new Map();
 
   for (const r of rawList) {
     if (!r || typeof r !== 'object') continue;
-    const rawRange = String(r.range || '').trim();
-    const rawService = String(r.service || 'Number').trim() || 'Number';
+    const rawRange = String(r.range || r.prefix || r.code || '').trim();
+    const rawService = String(r.service || r.app || r.name || 'WhatsApp').trim() || 'WhatsApp';
     const lowerSrv = rawService.toLowerCase();
     const cleanService =
       lowerSrv === 'whatsapp'
@@ -1059,7 +1072,8 @@ async function getPanel2GroupedRangesWithHits() {
         ? 'Telegram'
         : rawService.charAt(0).toUpperCase() + rawService.slice(1).toLowerCase();
 
-    const cInfo = resolveCountryInfo(rawRange.replace(/x+$/i, ''), rawRange.replace(/x+$/i, ''));
+    const rawCountry = String(r.country || r.country_name || r.countryName || '').trim();
+    const cInfo = resolveCountryInfo(rawCountry || rawRange.replace(/x+$/i, ''), rawRange.replace(/x+$/i, ''));
     const key = `${cleanService.toLowerCase()}__${cInfo.key}`;
     const hits = extractHitsValue(r);
 
@@ -1084,11 +1098,13 @@ async function getPanel2GroupedRangesWithHits() {
     bucket.hits += hits;
   }
 
-  return [...map.values()].sort((a, b) => b.hits - a.hits);
+  const sorted = [...map.values()].sort((a, b) => b.hits - a.hits);
+  state.cachedPanel2Grouped = { items: sorted, ts: Date.now() };
+  return sorted;
 }
 
 async function addPanel2BucketToGetNumber(ctx, bucketKey) {
-  const buckets = await getPanel2GroupedRangesWithHits();
+  const buckets = await getPanel2GroupedRangesWithHits(false);
   const targetBucket =
     bucketKey === '__ALL__'
       ? buckets
@@ -1143,7 +1159,7 @@ async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
 
   if (pid === 'panel2') {
     try {
-      const res = await callPanelRequest(`${root}/balance`, {}, 6000, 'panel2', 'get');
+      const res = await callPanelRequest(`${root}/balance`, {}, 4500, 'panel2', 'get');
       const d = res?.data;
       if (d && typeof d === 'object') {
         return {
@@ -1153,8 +1169,7 @@ async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
           currency: d.currency || 'BDT',
           perOtpRate: d.perOtpRate ?? 0.55,
           totalOtps: d.totalOtps ?? 0,
-          totalNumbers: d.totalNumbers ?? 0,
-          raw: d
+          totalNumbers: d.totalNumbers ?? 0
         };
       }
     } catch (_) {}
@@ -1162,83 +1177,23 @@ async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
   }
 
   const candidates = [
-    ...getPanelRouteCandidates(pid, 'messages').slice(0, 3),
-    ...getPanelRouteCandidates(pid, 'numbers').slice(0, 4),
-    `${root}/balance`,
-    `${root}/getbalance`,
-    root
-  ].filter((u, idx, arr) => u && arr.indexOf(u) === idx);
+    ...getPanelRouteCandidates(pid, 'messages').slice(0, 2),
+    ...getPanelRouteCandidates(pid, 'numbers').slice(0, 2)
+  ];
 
   for (const url of candidates) {
     try {
-      const res = await callPanelRequest(url, { limit: 1 }, 4500, pid, 'get');
+      const res = await callPanelRequest(url, { limit: 1 }, 4000, pid, 'get');
       const d = res?.data;
       if (d !== undefined && d !== null) {
-        const count = Number(d?.count ?? (Array.isArray(d?.records) ? d.records.length : Array.isArray(d?.data) ? d.data.length : 0));
         return {
           panel: 'Panel 1 (IMS)',
-          status: 'connected',
-          recentMessagesChecked: count,
-          balance: d?.balance ?? d?.data?.balance ?? d?.result?.balance ?? null
+          status: 'connected'
         };
       }
     } catch (_) {}
   }
   return null;
-}
-
-function extractRecordsFromUniversalPayload(rawData, depth = 0) {
-  if (!rawData || depth > 5) return [];
-  if (typeof rawData === 'string') {
-    const parsedPhones = parseNumbersFromInput(rawData);
-    return parsedPhones.map((num) => ({ number: num }));
-  }
-  if (Array.isArray(rawData)) {
-    const out = [];
-    for (const item of rawData) {
-      if (typeof item === 'string' || typeof item === 'number') {
-        const p = normalizePhone(String(item));
-        if (p) out.push({ number: p });
-      } else if (item && typeof item === 'object') {
-        out.push(item);
-      }
-    }
-    return out;
-  }
-
-  const keysToTry = [
-    'records', 'data', 'numbers', 'available_numbers', 'phone_list',
-    'result', 'items', 'rows', 'list', 'results', 'dids', 'phones',
-    'stock', 'available', 'pool'
-  ];
-  for (const k of keysToTry) {
-    if (rawData?.[k] !== undefined && rawData?.[k] !== null) {
-      const nested = extractRecordsFromUniversalPayload(rawData[k], depth + 1);
-      if (nested.length > 0) return nested;
-    }
-  }
-
-  if (typeof rawData === 'object') {
-    const collected = [];
-    for (const [k, v] of Object.entries(rawData)) {
-      if (Array.isArray(v) && v.length > 0) {
-        collected.push(...extractRecordsFromUniversalPayload(v, depth + 1));
-      } else if (v && typeof v === 'object') {
-        const cand =
-          v.number || v.phone || v.phoneNumber || v.phone_number ||
-          v.msisdn || v.did || v.num || v.mobile || v.address || '';
-        if (cand) {
-          collected.push({ id: k, ...v, number: String(cand) });
-        } else {
-          collected.push(...extractRecordsFromUniversalPayload(v, depth + 1));
-        }
-      } else if ((typeof v === 'string' || typeof v === 'number') && normalizePhone(String(v))) {
-        collected.push({ id: k, number: String(v) });
-      }
-    }
-    return collected;
-  }
-  return [];
 }
 
 function extractPhoneFromRecord(rec) {
@@ -1271,71 +1226,67 @@ function isRecordMarkedUsed(rec) {
   return false;
 }
 
-async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pid = 'panel1', allRecords = [], seenPhones = new Set(), method = 'get') {
-  let afterCursor = '';
-  let pageNum = 1;
-  let totalFetchedOnEndpoint = 0;
-  const seenCursors = new Set();
-  const maxPages = pid === 'panel2' ? 12 : 60;
-
-  while (pageNum <= maxPages) {
-    const params = { ...baseParams };
-    if (params.limit === undefined) {
-      params.limit = pid === 'panel2' ? 200 : 1000;
-    }
-    if (afterCursor) {
-      params.after = afterCursor;
-    } else if (pageNum > 1) {
-      params.page = pageNum;
-      params.offset = totalFetchedOnEndpoint;
-      params.skip = totalFetchedOnEndpoint;
-    }
-
-    const res = await callPanelRequest(targetEndpoint, params, 8000, pid, method);
-    const data = res?.data || {};
-    const rawList = extractRecordsFromUniversalPayload(data);
-    if (!rawList.length) break;
-
-    let addedInPage = 0;
-    for (const rec of rawList) {
-      if (isRecordMarkedUsed(rec)) continue;
-      const candidatePhone = extractPhoneFromRecord(rec);
-      const norm = normalizePhone(candidatePhone);
-      if (!norm) continue;
-      const digits = norm.replace(/[^\d]/g, '');
-      if (seenPhones.has(digits)) continue;
-      seenPhones.add(digits);
-      addedInPage += 1;
-
-      if (typeof rec === 'object' && rec !== null) {
-        allRecords.push({ ...rec, number: norm, panelId: pid });
-      } else {
-        allRecords.push({ number: norm, panelId: pid });
+function extractRecordsFromUniversalPayload(rawData, depth = 0) {
+  if (!rawData || depth > 5) return [];
+  if (typeof rawData === 'string') {
+    const parsedPhones = parseNumbersFromInput(rawData);
+    return parsedPhones.map((num) => ({ number: num }));
+  }
+  if (Array.isArray(rawData)) {
+    const out = [];
+    for (const item of rawData) {
+      if (typeof item === 'string' || typeof item === 'number') {
+        const p = normalizePhone(String(item));
+        if (p) out.push({ number: p });
+      } else if (item && typeof item === 'object') {
+        out.push(item);
       }
     }
-
-    totalFetchedOnEndpoint += rawList.length;
-
-    if (addedInPage === 0 && rawList.length < 25) {
-      break;
-    }
-
-    const nextCur = data?.nextCursor ?? data?.next_cursor ?? data?.cursor ?? '';
-    if (nextCur && !seenCursors.has(String(nextCur))) {
-      seenCursors.add(String(nextCur));
-      afterCursor = String(nextCur);
-      pageNum += 1;
-      continue;
-    }
-
-    const hasMoreFlag = Boolean(data?.hasMore ?? data?.has_more ?? false);
-    if (hasMoreFlag || rawList.length >= 25) {
-      pageNum += 1;
-      continue;
-    }
-
-    break;
+    return out;
   }
+
+  const keysToTry = [
+    'records', 'data', 'numbers', 'available_numbers', 'phone_list',
+    'result', 'items', 'rows', 'list', 'results', 'dids', 'phones',
+    'stock', 'available', 'pool'
+  ];
+  for (const k of keysToTry) {
+    if (rawData?.[k] !== undefined && rawData?.[k] !== null) {
+      const nested = extractRecordsFromUniversalPayload(rawData[k], depth + 1);
+      if (nested.length > 0) return nested;
+    }
+  }
+  return [];
+}
+
+function extractRealPhoneFromNxvResponse(data = {}, fallbackDial = '') {
+  const candidates = [
+    data.number,
+    data.phone,
+    data.phone_number,
+    data.phoneNumber,
+    data.msisdn,
+    data.mobile,
+    data.data?.number,
+    data.data?.phone,
+    data.data?.phone_number,
+    data.data?.msisdn,
+    data.result?.number,
+    data.result?.phone
+  ];
+
+  for (const cand of candidates) {
+    const norm = normalizePhone(cand);
+    if (norm) return norm;
+  }
+
+  for (const cand of candidates) {
+    if (!cand || /[xX*]{2,}/.test(String(cand))) continue;
+    const withDial = applyCountryDialIfMissing(cand, fallbackDial);
+    if (withDial) return withDial;
+  }
+
+  return null;
 }
 
 async function fetchNxvSingleNumber(service = 'Telegram', range = '', countryHint = '') {
@@ -1344,10 +1295,10 @@ async function fetchNxvSingleNumber(service = 'Telegram', range = '', countryHin
   const cleanSrv = String(service || 'Telegram').trim() || 'Telegram';
 
   let candidateRanges = [];
-  if (range && range !== 'auto') {
+  if (range && range !== 'auto' && !/[xX*]{2,}/.test(String(range))) {
     candidateRanges.push(String(range).trim());
   } else {
-    const grouped = await getPanel2GroupedRangesWithHits();
+    const grouped = await getPanel2GroupedRangesWithHits(false);
     const matchedBuckets = grouped.filter((b) => {
       const srvOk = b.service.toLowerCase() === cleanSrv.toLowerCase();
       if (!srvOk) return false;
@@ -1360,61 +1311,62 @@ async function fetchNxvSingleNumber(service = 'Telegram', range = '', countryHin
       );
     });
     for (const b of matchedBuckets) {
-      candidateRanges.push(...b.ranges);
+      for (const rng of b.ranges) {
+        const cleanRng = String(rng || '').replace(/x+$/i, '').trim();
+        if (cleanRng && !candidateRanges.includes(cleanRng)) {
+          candidateRanges.push(cleanRng);
+        }
+      }
     }
   }
 
   const attemptQueries = candidateRanges.length
-    ? candidateRanges.slice(0, 6).map((rng) => ({ service: cleanSrv, range: rng }))
+    ? candidateRanges.slice(0, 4).map((rng) => ({ service: cleanSrv, range: rng }))
     : [{ service: cleanSrv }];
 
-  for (const query of attemptQueries) {
-    try {
-      const res = await callPanelRequest(`${root}/get-number`, query, 7000, 'panel2', 'get');
-      const data = res?.data || {};
-      if (data.success === false) continue;
+  const cInfoHint = resolveCountryInfo(countryHint || candidateRanges[0] || '');
 
-      const rawPhone =
-        data.number ||
-        data.phone ||
-        data.phone_number ||
-        data.msisdn ||
-        data.data?.number ||
-        data.data?.phone ||
-        '';
-      const phone = normalizePhone(rawPhone);
-      if (!phone) continue;
+  const results = await Promise.allSettled(
+    attemptQueries.map((query) =>
+      callPanelRequest(`${root}/get-number`, query, 4500, 'panel2', 'get').then((res) => res?.data || {})
+    )
+  );
 
-      const orderId = String(
-        data.orderId ||
-          data.order_id ||
-          data.id ||
-          data.data?.orderId ||
-          data.data?.order_id ||
-          ''
-      ).trim();
+  for (let i = 0; i < results.length; i += 1) {
+    const r = results[i];
+    if (r.status !== 'fulfilled') continue;
+    const data = r.value || {};
+    if (data.success === false) continue;
 
-      const rawRange = String(data.range || data.prefix || query.range || data.data?.range || '').trim();
-      const rawCountry = String(data.country || data.country_name || countryHint || data.data?.country || '').trim();
-      const cInfo = resolveCountryInfo(rawCountry || phone, rawRange || phone);
+    const phone = extractRealPhoneFromNxvResponse(data, cInfoHint.dial || attemptQueries[i]?.range || '');
+    if (!phone) continue;
 
-      return {
-        service: cleanSrv,
-        phone,
-        orderId: orderId || null,
-        panelId: 'panel2',
-        countryKey: cInfo.key,
-        countryName: cInfo.name,
-        countryIso: cInfo.iso,
-        countryLabel: cInfo.label,
-        flag: cInfo.flag,
-        dial: cInfo.dial,
-        range: rawRange.replace(/x+$/i, '') || phone.replace(/^\+/, '').slice(0, 6),
-        used: true
-      };
-    } catch (e) {
-      console.error('[NXV GET-NUMBER ERR]:', e.response?.data || e.message);
-    }
+    const orderId = String(
+      data.orderId ||
+        data.order_id ||
+        data.id ||
+        data.data?.orderId ||
+        data.data?.order_id ||
+        ''
+    ).trim();
+
+    const rawCountry = String(data.country || data.country_name || countryHint || data.data?.country || '').trim();
+    const cInfo = resolveCountryInfo(rawCountry || phone, phone);
+
+    return {
+      service: cleanSrv,
+      phone,
+      orderId: orderId || null,
+      panelId: 'panel2',
+      countryKey: cInfo.key,
+      countryName: cInfo.name,
+      countryIso: cInfo.iso,
+      countryLabel: cInfo.label,
+      flag: cInfo.flag,
+      dial: cInfo.dial,
+      range: phone.replace(/^\+/, '').slice(0, 6),
+      used: true
+    };
   }
 
   return null;
@@ -1428,90 +1380,46 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
 
   if (pid === 'panel2') {
     const activeRanges = await fetchActiveRanges('panel2');
-    const records = [];
-    for (const r of activeRanges) {
-      if (!r || typeof r !== 'object') continue;
-      const rng = String(r.range || '').trim();
-      const srv = String(r.service || 'WhatsApp').trim();
-      const cInfo = resolveCountryInfo(rng.replace(/x+$/i, ''), rng.replace(/x+$/i, ''));
-      records.push({
-        range: rng,
-        service: srv,
-        tag: r.tag || 'General',
-        hits: extractHitsValue(r),
-        country: cInfo.name,
-        panelId: 'panel2'
+    const records = activeRanges
+      .filter((r) => r && typeof r === 'object')
+      .map((r) => {
+        const rng = String(r.range || '').trim();
+        const srv = String(r.service || 'WhatsApp').trim();
+        const cInfo = resolveCountryInfo(rng.replace(/x+$/i, ''), rng.replace(/x+$/i, ''));
+        return {
+          range: rng,
+          service: srv,
+          tag: r.tag || 'General',
+          hits: extractHitsValue(r),
+          country: cInfo.name,
+          panelId: 'panel2'
+        };
       });
-    }
     return { records, error: '' };
   }
 
   const allRecords = [];
   const seenPhones = new Set();
-  let lastError = '';
-  const numEndpoints = getPanelRouteCandidates(pid, 'numbers');
-  let workingNumEndpoint = numEndpoints[0] || '';
-  let workingMethod = 'get';
+  const numEndpoints = getPanelRouteCandidates(pid, 'numbers').slice(0, 2);
 
-  for (const targetEndpoint of numEndpoints) {
-    try {
-      const beforeLen = allRecords.length;
-      await fetchPagedRecordsFromEndpoint(targetEndpoint, { limit: 5000 }, pid, allRecords, seenPhones, 'get');
-      if (allRecords.length > beforeLen) {
-        workingNumEndpoint = targetEndpoint;
-        workingMethod = 'get';
-      }
-      await fetchPagedRecordsFromEndpoint(targetEndpoint, { status: 'unused', limit: 5000 }, pid, allRecords, seenPhones, 'get');
-      await fetchPagedRecordsFromEndpoint(targetEndpoint, {}, pid, allRecords, seenPhones, 'get');
-    } catch (err) {
-      lastError =
-        err?.response?.data?.message ||
-        err?.response?.data?.error ||
-        err?.response?.status ||
-        err.message;
-    }
-  }
-
-  try {
-    state.cachedRanges = null;
-    const activeRanges = await fetchActiveRanges(pid);
-
-    for (const r of activeRanges) {
-      if (!r || typeof r !== 'object') continue;
-
-      const directPhone = normalizePhone(extractPhoneFromRecord(r));
-      if (directPhone && !isRecordMarkedUsed(r)) {
-        const d = directPhone.replace(/[^\d]/g, '');
-        if (!seenPhones.has(d)) {
+  await Promise.allSettled(
+    numEndpoints.map(async (targetEndpoint) => {
+      try {
+        const res = await callPanelRequest(targetEndpoint, { limit: 1000 }, 5000, pid, 'get');
+        const rawList = extractRecordsFromUniversalPayload(res?.data || {});
+        for (const rec of rawList) {
+          if (isRecordMarkedUsed(rec)) continue;
+          const norm = normalizePhone(extractPhoneFromRecord(rec));
+          if (!norm) continue;
+          const d = norm.replace(/[^\d]/g, '');
+          if (seenPhones.has(d)) continue;
           seenPhones.add(d);
-          allRecords.push({ ...r, number: directPhone, panelId: pid });
+          allRecords.push(typeof rec === 'object' ? { ...rec, number: norm, panelId: pid } : { number: norm, panelId: pid });
         }
-      }
+      } catch (_) {}
+    })
+  );
 
-      const rangeName = String(r?.range || r?.rangeName || r?.range_name || r?.name || r?.country || '').trim();
-      const rangeId = String(r?.id || r?.range_id || r?.rangeId || '').trim();
-      const rangePrefix = String(r?.prefix || r?.code || '').trim();
-
-      const paramVariants = [];
-      if (rangeName) paramVariants.push({ range: rangeName, limit: 5000 });
-      if (rangeId) paramVariants.push({ range_id: rangeId, limit: 5000 });
-      if (rangePrefix) paramVariants.push({ prefix: rangePrefix, limit: 5000 });
-
-      for (const qParams of paramVariants) {
-        try {
-          const beforeRangeLen = allRecords.length;
-          await fetchPagedRecordsFromEndpoint(workingNumEndpoint, qParams, pid, allRecords, seenPhones, workingMethod);
-          if (allRecords.length > beforeRangeLen) break;
-        } catch (_) {}
-      }
-    }
-  } catch (e) {
-    console.error(`[SYNC RANGE SWEEP ERR ${pid}]:`, e.message);
-  }
-
-  if (!allRecords.length && lastError) {
-    return { records: [], error: String(lastError) };
-  }
   return { records: allRecords, error: '' };
 }
 
@@ -1584,117 +1492,80 @@ async function commitSyncedCountryNumbers(ctx, countryKey, serviceName) {
   const srv = String(serviceName || 'Telegram').trim() || 'Telegram';
   const syncCache = state.pendingPanelSyncByCountry;
 
-  if (countryKey === '__ALL__') {
-    if (!syncCache || !syncCache.size) {
-      return showAdminBoardInReplyMenu(ctx, 'No new unused numbers found or already synced.');
-    }
+  const existingPoolByDigits = new Set(
+    (state.customNumbers || [])
+      .map((item) => String(item?.phone || '').replace(/[^\d]/g, ''))
+      .filter(Boolean)
+  );
 
-    const existingPoolByDigits = new Map();
-    for (let i = 0; i < (state.customNumbers || []).length; i += 1) {
-      const item = state.customNumbers[i];
-      const d = String(item?.phone || '').replace(/[^\d]/g, '');
-      if (d) existingPoolByDigits.set(d, i);
-    }
+  const bucketsToProcess =
+    countryKey === '__ALL__'
+      ? [...(syncCache?.values() || [])]
+      : syncCache?.get(countryKey)
+      ? [syncCache.get(countryKey)]
+      : [];
 
-    const addedEntries = [];
-    let pid = getActiveSyncPanelId();
-    for (const bucket of syncCache.values()) {
-      pid = normalizePanelId(bucket.panelId || pid);
-      for (const rawPhone of bucket.phones || []) {
-        const finalPhone = applyCountryDialIfMissing(rawPhone, bucket.countryName);
-        if (!finalPhone) continue;
-        const digits = finalPhone.replace(/[^\d]/g, '');
-        if (existingPoolByDigits.has(digits)) continue;
-        existingPoolByDigits.set(digits, -1);
-
-        const cInfo = resolveCountryInfo(bucket.countryName || finalPhone, finalPhone);
-        addedEntries.push({
-          service: srv,
-          phone: finalPhone,
-          panelId: pid,
-          countryKey: cInfo.key,
-          countryName: cInfo.name,
-          countryIso: cInfo.iso,
-          countryLabel: cInfo.label,
-          flag: cInfo.flag,
-          range: bucket.rangePrefix || digits.slice(0, 6),
-          used: false,
-          source: `${pid}_sync`,
-          addedAt: new Date().toISOString()
-        });
-      }
-    }
-
-    syncCache.clear();
-
-    if (!addedEntries.length) {
-      return showAdminBoardInReplyMenu(ctx, `No new numbers to add for ${srv}.`);
-    }
-
-    state.customNumbers = [...addedEntries, ...(state.customNumbers || [])];
-    await dbPut('customNumbers/list', state.customNumbers);
-
-    return showAdminBoardInReplyMenu(
-      ctx,
-      `Imported ${addedEntries.length} new numbers across all countries (${srv} • ${pid.toUpperCase()})`
-    );
-  }
-
-  const bucket = syncCache?.get(countryKey);
-  if (!bucket || !Array.isArray(bucket.phones) || !bucket.phones.length) {
-    return showAdminBoardInReplyMenu(ctx, 'No new numbers found for this country or session expired.');
-  }
-
-  const pid = normalizePanelId(bucket.panelId || getActiveSyncPanelId());
-  const existingPoolByDigits = new Map();
-  for (let i = 0; i < (state.customNumbers || []).length; i += 1) {
-    const item = state.customNumbers[i];
-    const d = String(item?.phone || '').replace(/[^\d]/g, '');
-    if (d) existingPoolByDigits.set(d, i);
+  if (!bucketsToProcess.length) {
+    return showAdminBoardInReplyMenu(ctx, 'No new unused numbers found or session expired.');
   }
 
   const addedEntries = [];
-  for (const rawPhone of bucket.phones) {
-    const finalPhone = applyCountryDialIfMissing(rawPhone, bucket.countryName);
-    if (!finalPhone) continue;
-    const digits = finalPhone.replace(/[^\d]/g, '');
-    if (existingPoolByDigits.has(digits)) continue;
-    existingPoolByDigits.set(digits, -1);
+  let pid = getActiveSyncPanelId();
 
-    const cInfo = resolveCountryInfo(bucket.countryName || finalPhone, finalPhone);
-    addedEntries.push({
-      service: srv,
-      phone: finalPhone,
-      panelId: pid,
-      countryKey: cInfo.key,
-      countryName: cInfo.name,
-      countryIso: cInfo.iso,
-      countryLabel: cInfo.label,
-      flag: cInfo.flag,
-      range: bucket.rangePrefix || digits.slice(0, 6),
-      used: false,
-      source: `${pid}_sync`,
-      addedAt: new Date().toISOString()
-    });
+  for (const bucket of bucketsToProcess) {
+    pid = normalizePanelId(bucket.panelId || pid);
+    for (const rawPhone of bucket.phones || []) {
+      const finalPhone = applyCountryDialIfMissing(rawPhone, bucket.countryName);
+      if (!finalPhone) continue;
+      const digits = finalPhone.replace(/[^\d]/g, '');
+      if (existingPoolByDigits.has(digits)) continue;
+      existingPoolByDigits.add(digits);
+
+      const cInfo = resolveCountryInfo(bucket.countryName || finalPhone, finalPhone);
+      addedEntries.push({
+        service: srv,
+        phone: finalPhone,
+        panelId: pid,
+        countryKey: cInfo.key,
+        countryName: cInfo.name,
+        countryIso: cInfo.iso,
+        countryLabel: cInfo.label,
+        flag: cInfo.flag,
+        range: bucket.rangePrefix || digits.slice(0, 6),
+        used: false,
+        source: `${pid}_sync`,
+        addedAt: new Date().toISOString()
+      });
+    }
   }
 
-  syncCache.delete(countryKey);
+  if (countryKey === '__ALL__') {
+    syncCache.clear();
+  } else {
+    syncCache.delete(countryKey);
+  }
+
+  if (!addedEntries.length) {
+    return showAdminBoardInReplyMenu(ctx, `No new valid numbers to add for ${srv}.`);
+  }
 
   state.customNumbers = [...addedEntries, ...(state.customNumbers || [])];
   await dbPut('customNumbers/list', state.customNumbers);
 
-  await sendNewNumberNotificationToUsers({
-    service: srv,
-    countryLabel: bucket.countryLabel,
-    countryName: bucket.countryName,
-    flag: bucket.flag,
-    range: addedEntries[0]?.range || bucket.rangePrefix || 'auto',
-    count: addedEntries.length || bucket.phones.length
-  });
+  if (countryKey !== '__ALL__' && bucketsToProcess[0]) {
+    await sendNewNumberNotificationToUsers({
+      service: srv,
+      countryLabel: bucketsToProcess[0].countryLabel,
+      countryName: bucketsToProcess[0].countryName,
+      flag: bucketsToProcess[0].flag,
+      range: addedEntries[0]?.range || bucketsToProcess[0].rangePrefix || 'auto',
+      count: addedEntries.length
+    });
+  }
 
   return showAdminBoardInReplyMenu(
     ctx,
-    `Imported ${addedEntries.length} new numbers for ${bucket.countryLabel} (${bucket.countryIso}) • ${srv} (${pid.toUpperCase()})`
+    `Imported ${addedEntries.length} new numbers (${srv} • ${pid.toUpperCase()})`
   );
 }
 
@@ -1736,13 +1607,13 @@ function pickMultipleCustomNumbersFromPool(service = 'Telegram', range = '', cou
 
   for (let i = 0; i < pool.length && picked.length < limit; i += 1) {
     const entry = pool[i];
-    if (!entry || entry.used) continue;
+    if (!entry || entry.used || /[xX*]{2,}/.test(String(entry.phone || ''))) continue;
     const srvMatch = String(entry.service || '').toLowerCase() === cleanService;
     if (!srvMatch) continue;
 
     if (!matchesCountryFilter(entry, countryHint)) continue;
 
-    if (cleanRange && cleanRange !== 'auto') {
+    if (cleanRange && cleanRange !== 'auto' && !/[xX*]{2,}/.test(cleanRange)) {
       const phoneDigits = String(entry.phone || '').replace(/[^\d]/g, '');
       const rngStr = String(entry.range || '').toLowerCase();
       const cleanRngDigits = cleanRange.replace(/[^\d]/g, '');
@@ -1762,7 +1633,10 @@ function pickMultipleCustomNumbersFromPool(service = 'Telegram', range = '', cou
 
 function buildSessionPayloadFromEntries(entries = [], fallbackService = 'Telegram') {
   const cleanService = String(fallbackService || 'Telegram').trim() || 'Telegram';
-  const items = entries.map((hit, index) => {
+  const validEntries = entries.filter((hit) => hit && normalizePhone(hit.phone));
+  if (!validEntries.length) return null;
+
+  const items = validEntries.map((hit, index) => {
     const cInfo = resolveCountryInfo(hit.phone, hit.countryName || hit.range);
     const pid = normalizePanelId(hit.panelId || getActiveSyncPanelId());
     return {
@@ -1770,7 +1644,7 @@ function buildSessionPayloadFromEntries(entries = [], fallbackService = 'Telegra
       panelId: pid,
       service: cleanService,
       range: hit.range || 'auto',
-      phone: hit.phone,
+      phone: normalizePhone(hit.phone),
       orderId: hit.orderId || `POOL-${pid}-${Date.now()}-${index + 1}`,
       countryKey: cInfo.key,
       countryName: cInfo.name,
@@ -1794,16 +1668,18 @@ async function fetchLiveFallbackEntriesFromPanels(service = 'Telegram', range = 
   const candidates = [];
 
   if (isPanelConfigured('panel2')) {
-    const nxvHits = [];
-    for (let i = 0; i < limit; i += 1) {
-      const one = await fetchNxvSingleNumber(service, range, countryHint);
-      if (!one || !one.phone) break;
+    const nxvPromises = Array.from({ length: limit }, () =>
+      fetchNxvSingleNumber(service, range, countryHint)
+    );
+    const settled = await Promise.allSettled(nxvPromises);
+    for (const s of settled) {
+      if (s.status !== 'fulfilled' || !s.value?.phone) continue;
+      const one = s.value;
       if (!matchesCountryFilter(one, countryHint)) continue;
-      if (!nxvHits.some((x) => x.phone === one.phone)) {
-        nxvHits.push(one);
+      if (!candidates.some((x) => x.phone === one.phone)) {
+        candidates.push(one);
       }
     }
-    candidates.push(...nxvHits);
   }
 
   if (candidates.length < limit && isPanelConfigured('panel1')) {
@@ -1830,7 +1706,7 @@ async function fetchLiveFallbackEntriesFromPanels(service = 'Telegram', range = 
         used: true
       };
       if (!matchesCountryFilter(entry, countryHint)) continue;
-      if (range && range !== 'auto') {
+      if (range && range !== 'auto' && !/[xX*]{2,}/.test(String(range))) {
         const cleanRngDigits = String(range).replace(/[^\d]/g, '');
         const phoneDigits = phone.replace(/[^\d]/g, '');
         if (cleanRngDigits && !phoneDigits.startsWith(cleanRngDigits)) continue;
@@ -1850,15 +1726,17 @@ async function requestGetNumberFromIms(service = 'Telegram', range = '', country
   const hits = pickMultipleCustomNumbersFromPool(cleanService, range, countryHint, 3);
   if (hits.length > 0) {
     await dbPut('customNumbers/list', state.customNumbers);
-    return buildSessionPayloadFromEntries(hits, cleanService);
+    const payload = buildSessionPayloadFromEntries(hits, cleanService);
+    if (payload) return payload;
   }
 
   const liveHits = await fetchLiveFallbackEntriesFromPanels(cleanService, range, countryHint, 3);
   if (liveHits.length > 0) {
-    return buildSessionPayloadFromEntries(liveHits, cleanService);
+    const payload = buildSessionPayloadFromEntries(liveHits, cleanService);
+    if (payload) return payload;
   }
 
-  return { error: 'No unused numbers available for this selection.' };
+  return { error: 'No active numbers returned from panel/pool right now.' };
 }
 
 async function requestNotificationNumber(service = 'Telegram', range = 'auto', country = '') {
@@ -1869,15 +1747,17 @@ async function requestNotificationNumber(service = 'Telegram', range = 'auto', c
   const hits = pickMultipleCustomNumbersFromPool(cleanService, cleanRange, cleanCountry, 3);
   if (hits.length > 0) {
     await dbPut('customNumbers/list', state.customNumbers);
-    return buildSessionPayloadFromEntries(hits, cleanService);
+    const payload = buildSessionPayloadFromEntries(hits, cleanService);
+    if (payload) return payload;
   }
 
   const liveHits = await fetchLiveFallbackEntriesFromPanels(cleanService, cleanRange, cleanCountry, 3);
   if (liveHits.length > 0) {
-    return buildSessionPayloadFromEntries(liveHits, cleanService);
+    const payload = buildSessionPayloadFromEntries(liveHits, cleanService);
+    if (payload) return payload;
   }
 
-  return { error: 'No unused numbers available for this selection.' };
+  return { error: 'No active numbers returned right now.' };
 }
 
 async function handleNotificationNumberAction(ctx, service, range, country = '') {
@@ -1890,7 +1770,7 @@ async function handleNotificationNumberAction(ctx, service, range, country = '')
     if (!res || res.error) {
       return sendCleanBoard(
         ctx,
-        `🟧 *NOTIFICATION NUMBER*\n🟦 *${cleanService}* ${cleanRange !== 'auto' ? `(Range: \`${cleanRange}\`) ` : ''}numbers unavailable\n${res?.error ? `🟨 *Reason:* \`${res.error}\`` : ''}`,
+        `🟧 *NOTIFICATION NUMBER*\n🟦 *${cleanService}* numbers unavailable\n${res?.error ? `🟨 *Reason:* \`${res.error}\`` : ''}`,
         null,
         false
       );
@@ -1947,7 +1827,7 @@ async function checkNxvOrderOtp(orderId) {
   if (!orderId || !isPanelConfigured('panel2')) return null;
   const root = getPanelBaseUrl('panel2');
   try {
-    const res = await callPanelRequest(`${root}/get-otp`, { order_id: String(orderId).trim() }, 5500, 'panel2', 'get');
+    const res = await callPanelRequest(`${root}/get-otp`, { order_id: String(orderId).trim() }, 4500, 'panel2', 'get');
     const data = res?.data || {};
     if (String(data.status || '').toUpperCase() === 'RECEIVED') {
       const rawOtp = data.otp || data.code || data.data?.otp || extractOtpCodeFromText(data.sms || data.message || '');
@@ -1961,23 +1841,14 @@ async function fetchPanelMessagesRows(cleanDigits, panelId = 'panel1') {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) return [];
 
-  const nowUtc = new Date();
-  const fromIso = new Date(nowUtc.getTime() - 24 * 60 * 60 * 1000).toISOString();
-  const toIso = new Date(nowUtc.getTime() + 60 * 60 * 1000).toISOString();
-
-  const endpointList = getPanelRouteCandidates(pid, 'messages');
-  const queryList = [
-    { from: fromIso, to: toIso, number: cleanDigits, limit: 100 },
-    { number: cleanDigits, limit: 100 },
-    { phone: cleanDigits, limit: 100 },
-    { limit: 100 }
-  ];
+  const endpointList = getPanelRouteCandidates(pid, 'messages').slice(0, 2);
+  const queryList = [{ number: cleanDigits, limit: 50 }, { limit: 50 }];
 
   const probeTasks = [];
   for (const endpointUrl of endpointList) {
     for (const params of queryList) {
       probeTasks.push(
-        callPanelRequest(endpointUrl, params, 4500, pid, 'get')
+        callPanelRequest(endpointUrl, params, 4000, pid, 'get')
           .then((res) => extractMessagesArrayFromPayload(res.data))
           .catch(() => [])
       );
@@ -2174,21 +2045,21 @@ async function sendNewNumberNotificationToUsers(summary) {
   const uniqueUsers = [...new Set(state.users.map((id) => String(id).trim()).filter(Boolean))];
   const newlyBlocked = new Set();
 
-  for (const uid of uniqueUsers) {
-    try {
-      await rawSendMessage(uid, text, markup);
-    } catch (e) {
-      const msg = String(e?.message || '');
-      if (
-        e?.response?.error_code === 403 ||
-        /bot was blocked by the user|user is deactivated|chat not found/i.test(msg)
-      ) {
-        newlyBlocked.add(uid);
-      } else {
-        console.error(`[NOTIFY ERR ${uid}]:`, msg);
+  await Promise.allSettled(
+    uniqueUsers.map(async (uid) => {
+      try {
+        await rawSendMessage(uid, text, markup);
+      } catch (e) {
+        const msg = String(e?.message || '');
+        if (
+          e?.response?.error_code === 403 ||
+          /bot was blocked by the user|user is deactivated|chat not found/i.test(msg)
+        ) {
+          newlyBlocked.add(uid);
+        }
       }
-    }
-  }
+    })
+  );
 
   if (newlyBlocked.size > 0) {
     state.blockedUsers = [...new Set([...state.blockedUsers, ...newlyBlocked])];
@@ -2291,11 +2162,9 @@ async function sendTwentyMinNotificationToUsers(item) {
   };
 
   const uniqueUsers = [...new Set(state.users.map((id) => String(id).trim()).filter(Boolean))];
-  for (const uid of uniqueUsers) {
-    try {
-      await rawSendMessage(uid, text, markup);
-    } catch (_) {}
-  }
+  await Promise.allSettled(
+    uniqueUsers.map((uid) => rawSendMessage(uid, text, markup).catch(() => {}))
+  );
 }
 
 setInterval(async () => {
@@ -2342,7 +2211,9 @@ function formatDisplayedPhoneNumber(rawPhone, dial, stripCC) {
 }
 
 function buildNumberCard(sess) {
-  const items = Array.isArray(sess.items) && sess.items.length ? sess.items : [sess.item];
+  const items = (Array.isArray(sess.items) && sess.items.length ? sess.items : [sess.item]).filter(
+    (entry) => entry && normalizePhone(entry.phone)
+  );
   const primary = items[0];
   const serviceName = primary.service || 'WhatsApp';
   const currentCountry = primary.countryName || sess.countryName || 'auto';
@@ -2430,6 +2301,13 @@ async function openServiceMenu(ctx, preferEdit = false) {
     if (p2?.service) activeServices.add(String(p2.service).trim());
   }
 
+  if (isPanelConfigured('panel2')) {
+    const p2Buckets = await getPanel2GroupedRangesWithHits(false);
+    for (const b of p2Buckets) {
+      if (b.service) activeServices.add(b.service);
+    }
+  }
+
   const serviceList = activeServices.size
     ? [...activeServices]
     : ['Telegram', 'WhatsApp', 'Facebook', 'Instagram'];
@@ -2474,7 +2352,7 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
         label: cInfo.label,
         iso: cInfo.iso,
         countryName: cInfo.name,
-        range: c.range || 'auto',
+        range: 'auto',
         hits: 0
       });
     }
@@ -2488,9 +2366,28 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
         label: p2.countryLabel || resolveCountryInfo(p2.countryName).label,
         iso: p2.countryIso || resolveCountryInfo(p2.countryName).iso,
         countryName: p2.countryName || 'Global',
-        range: p2.range || (Array.isArray(p2.ranges) && p2.ranges[0]) || 'auto',
+        range: 'auto',
         hits: Number(p2.hits || 0)
       });
+    }
+  }
+
+  if (isPanelConfigured('panel2')) {
+    const p2Buckets = await getPanel2GroupedRangesWithHits(false);
+    for (const b of p2Buckets) {
+      if (b.service.toLowerCase() !== cleanService.toLowerCase()) continue;
+      if (!seenCountries.has(b.countryKey)) {
+        seenCountries.set(b.countryKey, {
+          label: b.countryLabel,
+          iso: b.countryIso,
+          countryName: b.countryName,
+          range: 'auto',
+          hits: Number(b.hits || 0)
+        });
+      } else if (b.hits > 0) {
+        const cur = seenCountries.get(b.countryKey);
+        cur.hits = Math.max(Number(cur.hits || 0), Number(b.hits || 0));
+      }
     }
   }
 
@@ -2501,18 +2398,20 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
 
   for (let i = 0; i < countryList.length; i += 2) {
     const c1 = countryList[i];
+    const hitSuffix1 = c1.hits > 0 ? ` • 🔥${c1.hits}` : '';
     const row = [
       {
-        text: `${c1.label} (${c1.iso})`,
-        callback_data: `get_num_${encodeURIComponent(cleanService)}__${encodeURIComponent(c1.range)}__${encodeURIComponent(c1.countryName)}`,
+        text: `${c1.label} (${c1.iso})${hitSuffix1}`,
+        callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c1.countryName)}`,
         style: 'primary'
       }
     ];
     if (countryList[i + 1]) {
       const c2 = countryList[i + 1];
+      const hitSuffix2 = c2.hits > 0 ? ` • 🔥${c2.hits}` : '';
       row.push({
-        text: `${c2.label} (${c2.iso})`,
-        callback_data: `get_num_${encodeURIComponent(cleanService)}__${encodeURIComponent(c2.range)}__${encodeURIComponent(c2.countryName)}`,
+        text: `${c2.label} (${c2.iso})${hitSuffix2}`,
+        callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c2.countryName)}`,
         style: 'primary'
       });
     }
@@ -2528,7 +2427,7 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
 
 async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
   if (ctx.message?.message_id && ctx.chat?.id) {
-    await rawDeleteMessage(ctx.chat.id, ctx.message.message_id);
+    rawDeleteMessage(ctx.chat.id, ctx.message.message_id).catch(() => {});
   }
   await clearPreviousBoards(ctx.chat.id, ctx.from.id, null);
 
@@ -2783,25 +2682,25 @@ async function openOwnerManagerBoard(ctx, preferEdit = false) {
 }
 
 async function pollActiveSessionsForOtp() {
-  if (isOtpPollingRunning) return;
+  if (isOtpPollingRunning || !state.userSession.size) return;
   isOtpPollingRunning = true;
 
   try {
     const tasks = [];
     for (const [uid, sess] of state.userSession.entries()) {
       if (!sess || sess.autoChecker === false) continue;
-      const entries = Array.isArray(sess.items) && sess.items.length
+      const entries = (Array.isArray(sess.items) && sess.items.length
         ? sess.items
         : sess.item
         ? [sess.item]
-        : [];
+        : []).filter((e) => e && normalizePhone(e.phone) && !e.otpDelivered);
+
       if (!entries.length) continue;
 
       tasks.push(
         (async () => {
           let anyUpdated = false;
           for (const entry of entries) {
-            if (!entry || !entry.phone || entry.otpDelivered) continue;
             const pid = normalizePanelId(entry.panelId || sess.item?.panelId || 'panel1');
             const otp = await requestOtpFromPanel(entry.orderId, entry.phone, pid);
             if (!otp) continue;
@@ -2889,8 +2788,10 @@ bot.action('verify_groups', async (ctx) => {
   const mainTarget = String(state.mainGroupId || '').trim() || extractUsernameFromLink(state.mainGroupLink);
   const otpTarget = String(state.otpGroupId || '').trim() || extractUsernameFromLink(state.otpGroupLink);
 
-  const mainRes = mainTarget ? await checkSingleGroupMember(mainTarget, ctx.from.id) : true;
-  const otpRes = otpTarget ? await checkSingleGroupMember(otpTarget, ctx.from.id) : true;
+  const [mainRes, otpRes] = await Promise.all([
+    mainTarget ? checkSingleGroupMember(mainTarget, ctx.from.id) : Promise.resolve(true),
+    otpTarget ? checkSingleGroupMember(otpTarget, ctx.from.id) : Promise.resolve(true)
+  ]);
 
   if (mainRes === false || otpRes === false) {
     await ctx.answerCbQuery('Join both groups first!', { show_alert: true });
@@ -2963,10 +2864,10 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
 
   try {
     const res = await requestGetNumberFromIms(cleanService, cleanRange, cleanCountry);
-    if (!res || res.error) {
+    if (!res || res.error || !res.phone) {
       return sendCleanBoard(
         ctx,
-        `🟧 *NO NUMBER BOARD*\n🟦 *No unused numbers available for ${cleanService}* ${cleanCountry && cleanCountry !== 'auto' ? `(${cleanCountry}) ` : ''}${cleanRange !== 'auto' ? `(Range: \`${cleanRange}\`)` : ''}\n${res?.error ? `🟨 *Reason:* \`${res.error}\`` : ''}`,
+        `🟧 *NO NUMBER BOARD*\n🟦 *No active numbers available for ${cleanService}* ${cleanCountry && cleanCountry !== 'auto' ? `(${cleanCountry})` : ''}\n${res?.error ? `🟨 *Reason:* \`${res.error}\`` : ''}`,
         {
           inline_keyboard: [
             [{ text: '🔢 Set Range', callback_data: `ask_rng_${encodeURIComponent(cleanService)}`, style: 'primary' }],
@@ -2989,7 +2890,7 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
       cardMsgId: null
     };
     state.userSession.set(ctx.from.id, sess);
-    await saveNumberToHistory(ctx.from.id, res);
+    saveNumberToHistory(ctx.from.id, res).catch(() => {});
     const card = buildNumberCard(sess);
     const sent = await sendCleanBoard(ctx, card.text, card.reply_markup, preferEdit);
     if (sent?.message_id) {
@@ -3014,7 +2915,7 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
 }
 
 bot.action(/^get_num_(.+)__(.+?)__(.*)$/, async (ctx) => {
-  await ctx.answerCbQuery('Assigning numbers...');
+  await ctx.answerCbQuery('Getting number...');
   await assignAndShowNumber(
     ctx,
     decodeURIComponent(ctx.match[1]),
@@ -3218,12 +3119,13 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   const pid = normalizePanelId(ctx.match[1]);
   state.activeSyncPanel = pid;
   state.cachedRanges = null;
+  state.cachedPanel2Grouped = null;
   state.pendingPanelSyncByCountry = new Map();
   await dbPut('config/activeSyncPanel', pid);
-  await ctx.answerCbQuery(`Checking ${pid.toUpperCase()}...`);
+  await ctx.answerCbQuery(`Syncing ${pid.toUpperCase()}...`);
 
   if (pid === 'panel2') {
-    const groupedBuckets = await getPanel2GroupedRangesWithHits();
+    const groupedBuckets = await getPanel2GroupedRangesWithHits(true);
     if (!groupedBuckets.length) {
       return sendCleanBoard(
         ctx,
@@ -3266,7 +3168,7 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
     rows.push([{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]);
 
     const hitSummary = topBuckets
-      .slice(0, 8)
+      .slice(0, 10)
       .map((b) => `• ${b.flag} *${b.countryName}* — *${b.service}* | Hits: *${b.hits}*`)
       .join('\n');
 
@@ -3655,6 +3557,7 @@ bot.hears(/^(?:🟢 API: ON|🔴 API: OFF)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) =>
   if (!isAnyAdmin(ctx.from.id)) return;
   state.apiEnabled = !state.apiEnabled;
   state.cachedRanges = null;
+  state.cachedPanel2Grouped = null;
   state.cachedNumbers = null;
   await dbPut('config/apiUrlEnabled', state.apiEnabled);
   await showAdminBoardInReplyMenu(ctx, state.apiEnabled ? 'Panel API enabled.' : 'Panel API disabled.');
@@ -3754,6 +3657,7 @@ bot.hears(/^🧪 Balance API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 bot.hears(/^📡 Range API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   state.cachedRanges = null;
+  state.cachedPanel2Grouped = null;
   const list = await fetchActiveRanges(getActiveSyncPanelId());
   const preview = JSON.stringify(list.slice(0, 5), null, 2).slice(0, 1000);
   await sendCleanBoard(ctx, `📡 *ACTIVE RANGES (${list.length}) BOARD*\n🟪 \`${preview}\``, getAdminPanelAsMainKeyboard());
@@ -3875,7 +3779,7 @@ bot.on('document', async (ctx) => {
   try {
     const fileId = ctx.message.document.file_id;
     const fileLink = await ctx.telegram.getFileLink(fileId);
-    const resp = await axios.get(fileLink.href, { responseType: 'text', timeout: 25000 });
+    const resp = await httpClient.get(fileLink.href, { responseType: 'text', timeout: 15000 });
     const phones = parseNumbersFromInput(resp.data || '');
 
     if (!phones.length) {
@@ -3928,6 +3832,7 @@ bot.on('text', async (ctx) => {
       }
       state.baseUrl = cleanedUrl;
       state.cachedRanges = null;
+      state.cachedPanel2Grouped = null;
       state.cachedNumbers = null;
       hitSnapshotsByKey.clear();
       await dbPut('config/baseUrl', cleanedUrl);
@@ -3938,6 +3843,7 @@ bot.on('text', async (ctx) => {
       state.adminWizard.delete(uid);
       state.apiKey = txt;
       state.cachedRanges = null;
+      state.cachedPanel2Grouped = null;
       state.cachedNumbers = null;
       await dbPut('config/apiKey', txt);
       return showAdminBoardInReplyMenu(ctx, 'Panel 1 API Key updated.');
@@ -3951,6 +3857,7 @@ bot.on('text', async (ctx) => {
       }
       state.panel2Url = cleanedUrl;
       state.cachedRanges = null;
+      state.cachedPanel2Grouped = null;
       state.cachedNumbers = null;
       await dbPut('config/panel2Url', cleanedUrl);
       return showAdminBoardInReplyMenu(ctx, `Panel 2 API URL updated: ${getPanelBaseUrl('panel2')}`);
@@ -3960,6 +3867,7 @@ bot.on('text', async (ctx) => {
       state.adminWizard.delete(uid);
       state.panel2Key = txt;
       state.cachedRanges = null;
+      state.cachedPanel2Grouped = null;
       state.cachedNumbers = null;
       await dbPut('config/panel2Key', txt);
       return showAdminBoardInReplyMenu(ctx, 'Panel 2 API Key updated.');
@@ -4038,24 +3946,30 @@ bot.on('text', async (ctx) => {
       const parts = txt.split(/\s+/);
       state.mainGroupLink = parts[0];
       if (parts[1]) state.mainGroupId = parts[1];
-      await dbPut('config/mainGroupLink', state.mainGroupLink);
-      if (parts[1]) await dbPut('config/mainGroupId', state.mainGroupId);
+      await Promise.allSettled([
+        dbPut('config/mainGroupLink', state.mainGroupLink),
+        parts[1] ? dbPut('config/mainGroupId', state.mainGroupId) : Promise.resolve()
+      ]);
       return showAdminBoardInReplyMenu(ctx, 'Main Group updated.');
     }
     if (mode === 'otp_grp') {
       const parts = txt.split(/\s+/);
       state.otpGroupLink = parts[0];
       if (parts[1]) state.otpGroupId = parts[1];
-      await dbPut('config/otpGroupLink', state.otpGroupLink);
-      if (parts[1]) await dbPut('config/otpGroupId', state.otpGroupId);
+      await Promise.allSettled([
+        dbPut('config/otpGroupLink', state.otpGroupLink),
+        parts[1] ? dbPut('config/otpGroupId', state.otpGroupId) : Promise.resolve()
+      ]);
       return showAdminBoardInReplyMenu(ctx, 'OTP Group updated.');
     }
     if (mode === 'rng_grp') {
       const parts = txt.split(/\s+/);
       state.rangeGroupLink = parts[0];
       if (parts[1]) state.rangeGroupId = parts[1];
-      await dbPut('config/rangeGroupLink', state.rangeGroupLink);
-      if (parts[1]) await dbPut('config/rangeGroupId', state.rangeGroupId);
+      await Promise.allSettled([
+        dbPut('config/rangeGroupLink', state.rangeGroupLink),
+        parts[1] ? dbPut('config/rangeGroupId', state.rangeGroupId) : Promise.resolve()
+      ]);
       return showAdminBoardInReplyMenu(ctx, 'Range Group updated.');
     }
     if (mode === 'owner') {
@@ -4066,17 +3980,19 @@ bot.on('text', async (ctx) => {
     if (mode === 'bcast') {
       let sent = 0;
       const newlyBlocked = new Set();
-      for (const u of state.users) {
-        try {
-          await rawSendMessage(u, `🟧 *ANNOUNCEMENT BOARD*\n🟦 *${txt}*`, getMainKeyboard(isAnyAdmin(Number(u))));
-          sent++;
-        } catch (e) {
-          const msg = String(e?.message || '');
-          if (e?.response?.error_code === 403 || /bot was blocked by the user|user is deactivated/i.test(msg)) {
-            newlyBlocked.add(String(u));
+      await Promise.allSettled(
+        state.users.map(async (u) => {
+          try {
+            await rawSendMessage(u, `🟧 *ANNOUNCEMENT BOARD*\n🟦 *${txt}*`, getMainKeyboard(isAnyAdmin(Number(u))));
+            sent += 1;
+          } catch (e) {
+            const msg = String(e?.message || '');
+            if (e?.response?.error_code === 403 || /bot was blocked by the user|user is deactivated/i.test(msg)) {
+              newlyBlocked.add(String(u));
+            }
           }
-        }
-      }
+        })
+      );
       if (newlyBlocked.size > 0) {
         state.blockedUsers = [...new Set([...state.blockedUsers, ...newlyBlocked])];
         await dbPut('users/blocked', state.blockedUsers);
@@ -4109,7 +4025,7 @@ http
 
 if (SELF_URL) {
   setInterval(() => {
-    axios.get(SELF_URL).catch(() => {});
+    httpClient.get(SELF_URL).catch(() => {});
   }, 4 * 60 * 1000);
 }
 
