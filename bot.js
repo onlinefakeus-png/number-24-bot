@@ -166,7 +166,7 @@ async function saveBotConfig() {
 }
 
 // ==========================================
-// 4. COUNTRY & PHONE UTILITIES
+// 4. WORLDWIDE COUNTRY & PHONE UTILITIES
 // ==========================================
 const COUNTRY_MAP = [
   { key: 'bd', name: 'Bangladesh', iso: 'BD', dial: '880', flag: '🇧🇩' },
@@ -222,10 +222,66 @@ const COUNTRY_MAP = [
   { key: 'es', name: 'Spain', iso: 'ES', dial: '34', flag: '🇪🇸' },
   { key: 'nl', name: 'Netherlands', iso: 'NL', dial: '31', flag: '🇳🇱' },
   { key: 'pl', name: 'Poland', iso: 'PL', dial: '48', flag: '🇵🇱' },
-  { key: 'ro', name: 'Romania', iso: 'RO', dial: '40', flag: '🇷🇴' }
+  { key: 'ro', name: 'Romania', iso: 'RO', dial: '40', flag: '🇷🇴' },
+  { key: 'jo', name: 'Jordan', iso: 'JO', dial: '962', flag: '🇯🇴' },
+  { key: 'lb', name: 'Lebanon', iso: 'LB', dial: '961', flag: '🇱🇧' },
+  { key: 'iq', name: 'Iraq', iso: 'IQ', dial: '964', flag: '🇮🇶' },
+  { key: 'ye', name: 'Yemen', iso: 'YE', dial: '967', flag: '🇾🇪' },
+  { key: 'ly', name: 'Libya', iso: 'LY', dial: '218', flag: '🇱🇾' },
+  { key: 'sd', name: 'Sudan', iso: 'SD', dial: '249', flag: '🇸🇩' },
+  { key: 'tz', name: 'Tanzania', iso: 'TZ', dial: '255', flag: '🇹🇿' },
+  { key: 'ug', name: 'Uganda', iso: 'UG', dial: '256', flag: '🇺🇬' },
+  { key: 'rw', name: 'Rwanda', iso: 'RW', dial: '250', flag: '🇷🇼' },
+  { key: 'zm', name: 'Zambia', iso: 'ZM', dial: '260', flag: '🇿🇲' },
+  { key: 'zw', name: 'Zimbabwe', iso: 'ZW', dial: '263', flag: '🇿🇼' },
+  { key: 'mz', name: 'Mozambique', iso: 'MZ', dial: '258', flag: '🇲🇿' },
+  { key: 'ao', name: 'Angola', iso: 'AO', dial: '244', flag: '🇦🇴' },
+  { key: 'ca', name: 'Canada', iso: 'CA', dial: '1', flag: '🇨🇦' },
+  { key: 'au', name: 'Australia', iso: 'AU', dial: '61', flag: '🇦🇺' },
+  { key: 'nz', name: 'New Zealand', iso: 'NZ', dial: '64', flag: '🇳🇿' },
+  { key: 'jp', name: 'Japan', iso: 'JP', dial: '81', flag: '🇯🇵' },
+  { key: 'kr', name: 'South Korea', iso: 'KR', dial: '82', flag: '🇰🇷' },
+  { key: 'cn', name: 'China', iso: 'CN', dial: '86', flag: '🇨🇳' },
+  { key: 'hk', name: 'Hong Kong', iso: 'HK', dial: '852', flag: '🇭🇰' },
+  { key: 'tw', name: 'Taiwan', iso: 'TW', dial: '886', flag: '🇹🇼' },
+  { key: 'sg', name: 'Singapore', iso: 'SG', dial: '65', flag: '🇸🇬' },
+  { key: 'il', name: 'Israel', iso: 'IL', dial: '972', flag: '🇮🇱' },
+  { key: 'ir', name: 'Iran', iso: 'IR', dial: '98', flag: '🇮🇷' },
+  { key: 'af', name: 'Afghanistan', iso: 'AF', dial: '93', flag: '🇦🇫' },
+  { key: 'az', name: 'Azerbaijan', iso: 'AZ', dial: '994', flag: '🇦🇿' },
+  { key: 'ge', name: 'Georgia', iso: 'GE', dial: '995', flag: '🇬🇪' },
+  { key: 'am', name: 'Armenia', iso: 'AM', dial: '374', flag: '🇦🇲' },
+  { key: 'by', name: 'Belarus', iso: 'BY', dial: '375', flag: '🇧🇾' },
+  { key: 'md', name: 'Moldova', iso: 'MD', dial: '373', flag: '🇲🇩' },
+  { key: 'al', name: 'Albania', iso: 'AL', dial: '355', flag: '🇦🇱' },
+  { key: 'bg', name: 'Bulgaria', iso: 'BG', dial: '359', flag: '🇧🇬' },
+  { key: 'hr', name: 'Croatia', iso: 'HR', dial: '385', flag: '🇭🇷' },
+  { key: 'cz', name: 'Czechia', iso: 'CZ', dial: '420', flag: '🇨🇿' },
+  { key: 'dk', name: 'Denmark', iso: 'DK', dial: '45', flag: '🇩🇰' },
+  { key: 'ee', name: 'Estonia', iso: 'EE', dial: '372', flag: '🇪🇪' },
+  { key: 'fi', name: 'Finland', iso: 'FI', dial: '358', flag: '🇫🇮' },
+  { key: 'gr', name: 'Greece', iso: 'GR', dial: '30', flag: '🇬🇷' },
+  { key: 'hu', name: 'Hungary', iso: 'HU', dial: '36', flag: '🇭🇺' },
+  { key: 'ie', name: 'Ireland', iso: 'IE', dial: '353', flag: '🇮🇪' },
+  { key: 'lv', name: 'Latvia', iso: 'LV', dial: '371', flag: '🇱🇻' },
+  { key: 'lt', name: 'Lithuania', iso: 'LT', dial: '370', flag: '🇱🇹' },
+  { key: 'no', name: 'Norway', iso: 'NO', dial: '47', flag: '🇳🇴' },
+  { key: 'pt', name: 'Portugal', iso: 'PT', dial: '351', flag: '🇵🇹' },
+  { key: 'rs', name: 'Serbia', iso: 'RS', dial: '381', flag: '🇷🇸' },
+  { key: 'sk', name: 'Slovakia', iso: 'SK', dial: '421', flag: '🇸🇰' },
+  { key: 'si', name: 'Slovenia', iso: 'SI', dial: '386', flag: '🇸🇮' },
+  { key: 'se', name: 'Sweden', iso: 'SE', dial: '46', flag: '🇸🇪' },
+  { key: 'ch', name: 'Switzerland', iso: 'CH', dial: '41', flag: '🇨🇭' }
 ];
 
 const SORTED_COUNTRY_BY_DIAL = [...COUNTRY_MAP].sort((a, b) => b.dial.length - a.dial.length);
+
+function isoToFlag(isoCode = '') {
+  const clean = String(isoCode || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(clean)) return '🌍';
+  const A = 0x1f1e6;
+  return String.fromCodePoint(clean.charCodeAt(0) - 65 + A, clean.charCodeAt(1) - 65 + A);
+}
 
 function normalizePhone(raw) {
   const digits = String(raw || '').replace(/[^\d]/g, '');
@@ -240,6 +296,7 @@ function resolveCountryInfo(hint = '', phoneOrPrefix = '') {
   if (cleanHint) {
     const byName = COUNTRY_MAP.find(
       (c) =>
+        cleanHint === c.name.toLowerCase() ||
         cleanHint.includes(c.name.toLowerCase()) ||
         cleanHint === c.iso.toLowerCase() ||
         cleanHint === c.key
@@ -262,18 +319,20 @@ function resolveCountryInfo(hint = '', phoneOrPrefix = '') {
     }
   }
 
-  const fallbackName =
-    cleanHint && !/^\d+$/.test(cleanHint)
-      ? hint.trim().replace(/\b\w/g, (l) => l.toUpperCase())
-      : 'Global';
+  const rawTitle = cleanHint && !/^\d+$/.test(cleanHint)
+    ? hint.trim().replace(/\b\w/g, (l) => l.toUpperCase())
+    : 'Global';
+
+  const guessedIso = rawTitle.slice(0, 2).toUpperCase();
+  const flag = rawTitle === 'Global' ? '🌍' : isoToFlag(guessedIso);
 
   return {
-    key: fallbackName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'global',
-    name: fallbackName,
-    iso: 'GL',
+    key: rawTitle.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'global',
+    name: rawTitle,
+    iso: guessedIso.length === 2 ? guessedIso : 'GL',
     dial: '',
-    flag: '🌍',
-    label: `🌍 ${fallbackName}`
+    flag,
+    label: `${flag} ${rawTitle}`
   };
 }
 
@@ -890,7 +949,7 @@ function buildNumberCard(sess) {
   const otpSection =
     sess.otpDelivered && sess.otpValue
       ? `\n✅ *OTP RECEIVED:* \`${sess.otpValue}\` (${sess.otpFromPanel || ''})\n`
-      : `\n⏳ *Status:* ${sess.autoChecker ? 'Auto-Checking OTP (P1 & P2)...' : 'Auto-Check Paused'}\n`;
+      : `\n⏳ *Status:* ${sess.autoChecker ? 'Auto-Checking OTP (Own Panel)...' : 'Auto-Check Paused'}\n`;
 
   const text =
     `📲 *ACTIVE NUMBER CARD (${items.length})*\n` +
@@ -919,7 +978,10 @@ function buildNumberCard(sess) {
       }
     ],
     [
-      { text: '🌐 Change Country', callback_data: `pick_srv_${cbService}`, style: 'primary' },
+      { text: '🔢 Set Range', callback_data: `ask_rng_${cbService}`, style: 'primary' },
+      { text: '🌐 Change Country', callback_data: `pick_srv_${cbService}`, style: 'primary' }
+    ],
+    [
       { text: '⬅️ Services', callback_data: 'back_services', style: 'danger' }
     ]
   ];
@@ -987,6 +1049,7 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
           `🟧 *NO NUMBER BOARD*\n🟦 *No unused numbers available for ${cleanService}* ${cleanCountry && cleanCountry !== 'auto' ? `(${cleanCountry}) ` : ''}${cleanRange !== 'auto' ? `(Range: \`${cleanRange}\`)` : ''}\n${res?.error ? `🟨 *Reason:* \`${res.error}\`` : ''}`,
           {
             inline_keyboard: [
+              [{ text: '🔢 Set Range', callback_data: `ask_rng_${encodeURIComponent(cleanService)}`, style: 'primary' }],
               [{ text: '🌐 Change Country', callback_data: `pick_srv_${encodeURIComponent(cleanService)}`, style: 'primary' }],
               [{ text: '⬅️ Services', callback_data: 'back_services', style: 'danger' }]
             ]
@@ -1185,7 +1248,7 @@ setInterval(() => {
 }, 3500);
 
 // ==========================================
-// 10. USER MENUS & SERVICE / COUNTRY SELECTION
+// 10. USER MENUS & ALL COUNTRIES WITH FLAGS
 // ==========================================
 function isAdmin(userId) {
   return ADMIN_IDS.includes(Number(userId));
@@ -1193,8 +1256,11 @@ function isAdmin(userId) {
 
 function getMainReplyKeyboard(userId) {
   const rows = [
-    ['📲 GET NUMBER', '📊 MY STATUS'],
-    ['🆘 SUPPORT / HELP']
+    ['📞 GET NUMBER'],
+    ['💳 WALLET', '📡 TRAFFIC'],
+    ['💬 WA CHECKER'],
+    ['🌐 LANGUAGE', '🆘 SUPPORT'],
+    ['📄 NUMBER FILE']
   ];
   if (isAdmin(userId)) {
     rows.push(['💠 ADMIN PANEL']);
@@ -1235,6 +1301,7 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
   const cleanService = String(service || 'Telegram').trim() || 'Telegram';
   const seenCountries = new Map();
 
+  // প্রথমে পুলে থাকা সব দেশের নম্বর (সব দেশের পতাকা ও নামসহ) লিস্টে যুক্ত করা
   for (const c of state.customNumbers || []) {
     if (!c || c.used || String(c.service || '').toLowerCase() !== cleanService.toLowerCase()) continue;
     const cInfo = resolveCountryInfo(c.countryName || c.phone, c.phone);
@@ -1247,9 +1314,26 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
     }
   }
 
+  // সব দেশের পতাকা ও নাম দেখাতে COUNTRY_MAP-এর দেশগুলোও যুক্ত করা
+  for (const c of COUNTRY_MAP) {
+    if (!seenCountries.has(c.key)) {
+      seenCountries.set(c.key, {
+        label: `${c.flag} ${c.name}`,
+        iso: c.iso,
+        countryName: c.name
+      });
+    }
+  }
+
   const countryList = [...seenCountries.values()];
   const rows = [
-    [{ text: '🌐 Auto Country (Instant 3 Numbers)', callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__auto`, style: 'success' }]
+    [
+      {
+        text: '🌐 All / Auto Country (3 Numbers)',
+        callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__auto`,
+        style: 'success'
+      }
+    ]
   ];
 
   for (let i = 0; i < countryList.length; i += 2) {
@@ -1274,7 +1358,7 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
 
   rows.push([{ text: '⬅️ Back to Services', callback_data: 'back_services', style: 'danger' }]);
 
-  const boardText = `🌍 *${cleanService} — Select Country (All Panels Combined)*`;
+  const boardText = `🌍 *${cleanService} — Select Country (All Countries & Flags)*`;
   return sendCleanBoard(ctx, boardText, { inline_keyboard: rows }, preferEdit);
 }
 
@@ -1302,7 +1386,7 @@ async function sendNewNumberNotificationToUsers({ service, countryLabel, country
 }
 
 // ==========================================
-// 11. ADMIN PANEL 1 & ADMIN PANEL 2 (BOTH ACTIVE)
+// 11. FULL ADMIN PANEL (PANEL 1 + PANEL 2 + ALL TOOLS)
 // ==========================================
 async function showAdminBoardInReplyMenu(ctx, noticeText = '', preferEdit = false) {
   ensurePanelDefaults();
@@ -1312,23 +1396,32 @@ async function showAdminBoardInReplyMenu(ctx, noticeText = '', preferEdit = fals
 
   const text =
     (noticeText ? `✅ *${noticeText}*\n\n` : '') +
-    `💠 *ADMIN CONTROL PANEL (DUAL ACTIVE)*\n` +
+    `💠 *ADMIN CONTROL PANEL (ALL FEATURES)*\n` +
     `━━━━━━━━━━━━━━━━━━━━\n` +
     `1️⃣ *Panel 1 (IMS):* 🟢 ACTIVE | Pool: \`${p1Unused}\`\n` +
     `2️⃣ *Panel 2 (NXV):* 🟢 ACTIVE | Pool: \`${p2Unused}\`\n` +
     `📦 *Combined Total Pool:* \`${p1Unused + p2Unused}\` numbers\n` +
     `⚡ *0.01s Combined Fast Buffer:* \`${bufTotal}\` ready\n` +
+    `🔢 *Range Filter:* \`${state.rangeEnabled ? 'ENABLED' : 'DISABLED'}\`\n` +
     `👥 *Total Users:* \`${state.users.size}\`\n` +
     `━━━━━━━━━━━━━━━━━━━━`;
 
   const keyboard = [
     [
-      { text: '1️⃣ Manage Panel 1 (IMS)', callback_data: 'adm_open_panel1' },
-      { text: '2️⃣ Manage Panel 2 (NXV)', callback_data: 'adm_open_panel2' }
+      { text: '1️⃣ Panel 1 (IMS)', callback_data: 'adm_open_panel1' },
+      { text: '2️⃣ Panel 2 (NXV)', callback_data: 'adm_open_panel2' }
     ],
     [
-      { text: '➕ Add Number', callback_data: 'adm_add_num_panel1' },
+      { text: '➕ Add Number (P1)', callback_data: 'adm_add_num_panel1' },
+      { text: '➕ Add Number (P2)', callback_data: 'adm_add_num_panel2' }
+    ],
+    [
+      { text: '🔄 Sync Panel 1', callback_data: 'adm_sync_panel_panel1' },
       { text: '⚡ Pre-Load 0.01s Buffer', callback_data: 'adm_preload_all_buffers' }
+    ],
+    [
+      { text: `🔢 Range: ${state.rangeEnabled ? 'ON' : 'OFF'}`, callback_data: 'adm_toggle_range' },
+      { text: '📊 Pool Stats', callback_data: 'adm_pool_stats' }
     ],
     [
       { text: '🗑 Clear Used Pool', callback_data: 'adm_clear_used' },
@@ -1394,6 +1487,10 @@ async function openAdminPanel2Menu(ctx, preferEdit = true) {
         [
           { text: '📊 NXV Balance & Ranges', callback_data: 'adm_nxv_status' },
           { text: '➕ Add Number (P2)', callback_data: 'adm_add_num_panel2' }
+        ],
+        [
+          { text: '⚡ Pre-Load P2 Buffer', callback_data: 'adm_preload_all_buffers' },
+          { text: '🔄 Sync Panel 2', callback_data: 'adm_sync_panel_panel2' }
         ],
         [
           { text: '🌐 Set P2 API URL', callback_data: 'adm_cfg_p2_url' },
@@ -1464,7 +1561,7 @@ async function commitAddedNumbers(ctx, wiz) {
 
   return showAdminBoardInReplyMenu(
     ctx,
-    `Added ${addedEntries.length} numbers to combined pool (${firstEntry?.countryLabel || ''} • ${srv} • ${pid.toUpperCase()})`
+    `Added ${addedEntries.length} numbers (${firstEntry?.countryLabel || ''} • ${srv} • ${pid.toUpperCase()})`
   );
 }
 
@@ -1491,7 +1588,7 @@ bot.use(async (ctx, next) => {
 bot.start(async (ctx) => {
   const name = ctx.from?.first_name || 'User';
   await ctx.reply(
-    `👋 *স্বাগতম ${name}!*\n\n⚡ সুপার-ফাস্ট Dual-Panel OTP বটে আপনাকে স্বাগতম। নিচের **📲 GET NUMBER** বাটনে চাপ দিয়ে যেকোনো দেশের নম্বর নিন।`,
+    `👋 *স্বাগতম ${name}!*\n\n⚡ সুপার-ফাস্ট Dual-Panel OTP বটে আপনাকে স্বাগতম। নিচের **📞 GET NUMBER** বাটনে চাপ দিয়ে যেকোনো দেশের নম্বর নিন।`,
     {
       parse_mode: 'Markdown',
       ...getMainReplyKeyboard(ctx.from.id)
@@ -1499,15 +1596,15 @@ bot.start(async (ctx) => {
   );
 });
 
-bot.hears('📲 GET NUMBER', async (ctx) => {
+bot.hears(['📞 GET NUMBER', '📲 GET NUMBER'], async (ctx) => {
   await openServiceMenu(ctx, false);
 });
 
-bot.hears('📊 MY STATUS', async (ctx) => {
+bot.hears(['💳 WALLET', '📊 MY STATUS'], async (ctx) => {
   const uid = Number(ctx.from.id);
   const myHistory = (state.numberHistory || []).filter((h) => Number(h.userId) === uid);
   await ctx.reply(
-    `📊 *YOUR ACCOUNT STATUS*\n` +
+    `💳 *WALLET & ACCOUNT STATUS*\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
       `🆔 *User ID:* \`${uid}\`\n` +
       `📞 *Total Numbers Taken:* \`${myHistory.length}\`\n` +
@@ -1516,12 +1613,62 @@ bot.hears('📊 MY STATUS', async (ctx) => {
   );
 });
 
-bot.hears('🆘 SUPPORT / HELP', async (ctx) => {
+bot.hears('📡 TRAFFIC', async (ctx) => {
+  const unusedTotal = (state.customNumbers || []).filter((x) => x && !x.used).length;
+  const bufTotal = [...state.combinedFastBuffer.values()].reduce((a, b) => a + b.length, 0);
   await ctx.reply(
-    `🆘 *HELP & GUIDE*\n` +
-      `1. **📲 GET NUMBER** চাপুন এবং সার্ভিস সিলেক্ট করুন।\n` +
+    `📡 *LIVE TRAFFIC & STOCK*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `🟢 *Panel 1 (IMS):* Active\n` +
+      `🟢 *Panel 2 (NXV):* Active\n` +
+      `📦 *Available Numbers:* \`${unusedTotal}\`\n` +
+      `⚡ *Fast Buffer Ready:* \`${bufTotal}\``,
+    { parse_mode: 'Markdown' }
+  );
+});
+
+bot.hears('💬 WA CHECKER', async (ctx) => {
+  await ctx.reply(
+    `💬 *WA CHECKER*\n` +
+      `নম্বর পাওয়ার পর যেকোনো নম্বরে ট্যাপ করে কপি করুন এবং WhatsApp-এ চেক করুন। নতুন OTP আসলে অটোমেটিক নোটিফিকেশন পাবেন।`,
+    { parse_mode: 'Markdown' }
+  );
+});
+
+bot.hears('🌐 LANGUAGE', async (ctx) => {
+  await ctx.reply(
+    `🌐 *LANGUAGE*\n` +
+      `বর্তমান ভাষা: *বাংলা / English*`,
+    { parse_mode: 'Markdown' }
+  );
+});
+
+bot.hears(['🆘 SUPPORT', '🆘 SUPPORT / HELP'], async (ctx) => {
+  await ctx.reply(
+    `🆘 *SUPPORT & HELP*\n` +
+      `1. **📞 GET NUMBER** চাপুন এবং সার্ভিস সিলেক্ট করুন।\n` +
       `2. দেশ সিলেক্ট করলে একসাথে **৩টি নম্বর** পাবেন।\n` +
       `3. যেকোনো নম্বরে ট্যাপ করলে কপি হয়ে যাবে এবং প্রতিটি নম্বরের নিজস্ব প্যানেল থেকে অটোমেটিক OTP আসবে।`,
+    { parse_mode: 'Markdown' }
+  );
+});
+
+bot.hears('📄 NUMBER FILE', async (ctx) => {
+  const uid = Number(ctx.from.id);
+  const recent = (state.numberHistory || [])
+    .filter((h) => Number(h.userId) === uid)
+    .slice(0, 10);
+
+  if (!recent.length) {
+    return ctx.reply('📄 আপনার সাম্প্রতিক কোনো নম্বর ফাইল/হিস্ট্রি পাওয়া যায়নি।', { parse_mode: 'Markdown' });
+  }
+
+  const lines = recent
+    .map((r, i) => `${i + 1}. *${r.service}* (${r.countryName}) — \`${(r.phones || []).join(', ')}\``)
+    .join('\n');
+
+  await ctx.reply(
+    `📄 *RECENT NUMBER FILE (LAST 10)*\n━━━━━━━━━━━━━━━━━━━━\n${lines}`,
     { parse_mode: 'Markdown' }
   );
 });
@@ -1540,6 +1687,16 @@ bot.action(/^pick_srv_(.+)$/, async (ctx) => {
   await ctx.answerCbQuery().catch(() => {});
   const srv = decodeURIComponent(ctx.match[1]);
   await openCountryMenu(ctx, srv, true);
+});
+
+bot.action(/^ask_rng_(.+)$/, async (ctx) => {
+  await ctx.answerCbQuery().catch(() => {});
+  const srv = decodeURIComponent(ctx.match[1]);
+  state.adminWizard.set(ctx.from.id, { step: 'user_range', service: srv });
+  await ctx.reply(
+    `🔢 *${srv} — SET RANGE / PREFIX*\n\nনম্বরের শুরুর ডিজিট বা রেঞ্জ কোড লিখুন (যেমন: \`88017\`, \`965\`, অথবা \`auto\`):`,
+    { parse_mode: 'Markdown' }
+  );
 });
 
 bot.action(/^get_num_(.+?)__(.+?)__(.+)$/, async (ctx) => {
@@ -1586,6 +1743,35 @@ bot.action('adm_open_panel2', async (ctx) => {
   if (!isAdmin(ctx.from.id)) return;
   await ctx.answerCbQuery().catch(() => {});
   await openAdminPanel2Menu(ctx, true);
+});
+
+bot.action('adm_toggle_range', async (ctx) => {
+  if (!isAdmin(ctx.from.id)) return;
+  state.rangeEnabled = !state.rangeEnabled;
+  await saveBotConfig();
+  await ctx.answerCbQuery(`Range Filter: ${state.rangeEnabled ? 'ON' : 'OFF'}`).catch(() => {});
+  await showAdminBoardInReplyMenu(ctx, `Range filter turned ${state.rangeEnabled ? 'ON' : 'OFF'}.`, true);
+});
+
+bot.action('adm_pool_stats', async (ctx) => {
+  if (!isAdmin(ctx.from.id)) return;
+  await ctx.answerCbQuery().catch(() => {});
+  const unused = (state.customNumbers || []).filter((x) => x && !x.used);
+  const usedCount = (state.customNumbers || []).filter((x) => x && x.used).length;
+  const p1Count = unused.filter((x) => normalizePanelId(x.panelId) === 'panel1').length;
+  const p2Count = unused.filter((x) => normalizePanelId(x.panelId) === 'panel2').length;
+
+  return sendCleanBoard(
+    ctx,
+    `📊 *POOL & SYSTEM STATS*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `🟢 *Unused Total:* \`${unused.length}\` (P1: \`${p1Count}\` | P2: \`${p2Count}\`)\n` +
+      `🔴 *Used Total:* \`${usedCount}\`\n` +
+      `👥 *Registered Users:* \`${state.users.size}\`\n` +
+      `📜 *History Logs:* \`${state.numberHistory.length}\``,
+    { inline_keyboard: [[{ text: '⬅️ Back to Admin', callback_data: 'adm_back_main' }]] },
+    true
+  );
 });
 
 bot.action('adm_preload_all_buffers', async (ctx) => {
@@ -1743,10 +1929,17 @@ bot.action(/^adm_cfg_(p1|p2)_(url|key)$/, async (ctx) => {
 
 bot.on('text', async (ctx, next) => {
   const uid = Number(ctx.from.id);
-  if (!isAdmin(uid) || !state.adminWizard.has(uid)) return next();
+  if (!state.adminWizard.has(uid)) return next();
 
   const wiz = state.adminWizard.get(uid);
   const txt = String(ctx.message.text || '').trim();
+
+  if (wiz.step === 'user_range') {
+    state.adminWizard.delete(uid);
+    return assignAndShowNumber(ctx, wiz.service || 'Telegram', txt || 'auto', 'auto', false);
+  }
+
+  if (!isAdmin(uid)) return next();
 
   if (txt === '/cancel') {
     state.adminWizard.delete(uid);
