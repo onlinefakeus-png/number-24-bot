@@ -706,6 +706,16 @@ async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
   return state.cachedRanges?.panelId === pid ? state.cachedRanges.items : [];
 }
 
+function cleanServiceTitle(rawService) {
+  const raw = String(rawService || 'WhatsApp').trim() || 'WhatsApp';
+  const lower = raw.toLowerCase();
+  if (lower === 'whatsapp') return 'WhatsApp';
+  if (lower === 'facebook') return 'Facebook';
+  if (lower === 'telegram') return 'Telegram';
+  if (lower === 'instagram') return 'Instagram';
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
 async function getPanel2GroupedRangesWithHits(forceRefresh = false) {
   if (!isPanelConfigured('panel2')) return [];
   if (!forceRefresh && state.cachedPanel2Grouped && Date.now() - state.cachedPanel2Grouped.ts < 15000) return state.cachedPanel2Grouped.items;
@@ -714,9 +724,7 @@ async function getPanel2GroupedRangesWithHits(forceRefresh = false) {
   for (const r of rawList) {
     if (!r || typeof r !== 'object') continue;
     const rawRange = String(r.range || r.prefix || r.code || r.number || '').trim();
-    const rawService = String(r.service || r.app || r.name || 'WhatsApp').trim() || 'WhatsApp';
-    const lowerSrv = rawService.toLowerCase();
-    const cleanService = lowerSrv === 'whatsapp' ? 'WhatsApp' : lowerSrv === 'facebook' ? 'Facebook' : lowerSrv === 'telegram' ? 'Telegram' : rawService.charAt(0).toUpperCase() + rawService.slice(1).toLowerCase();
+    const cleanService = cleanServiceTitle(r.service || r.app || r.name || 'WhatsApp');
     const rawCountry = String(r.country || r.country_name || r.countryName || '').trim();
     const cInfo = resolveCountryInfo(rawCountry || rawRange.replace(/x+$/i, ''), rawRange.replace(/x+$/i, ''));
     const key = `${cleanService.toLowerCase()}__${cInfo.key}`;
@@ -732,8 +740,70 @@ async function getPanel2GroupedRangesWithHits(forceRefresh = false) {
   return sorted;
 }
 
-function formatSyncHitLine(bucket) {
-  return `${bucket.flag} ${bucket.countryName} — ${bucket.service} (${bucket.hits})`;
+function getPanel2ServicesSummary(buckets = []) {
+  const srvMap = new Map();
+  for (const b of buckets) {
+    const sKey = b.service.toLowerCase();
+    if (!srvMap.has(sKey)) {
+      srvMap.set(sKey, { service: b.service, totalHits: 0, countryCount: 0, buckets: [] });
+    }
+    const sObj = srvMap.get(sKey);
+    sObj.totalHits += Number(b.hits || 0);
+    sObj.countryCount += 1;
+    sObj.buckets.push(b);
+  }
+  return [...srvMap.values()].sort((a, b) => b.totalHits - a.totalHits);
+}
+
+function formatCountryHitButtonLabel(bucket) {
+  return `${bucket.flag} ${bucket.countryName} (${bucket.countryIso}) — ${bucket.hits} Hits`;
+}
+
+async function openPanel2SyncServiceMenu(ctx, preferEdit = true) {
+  const groupedBuckets = await getPanel2GroupedRangesWithHits(false);
+  if (!groupedBuckets.length) {
+    return sendCleanBoard(ctx, `🔄 *SYNC PANEL 2 (NXV SMS)*\n🟩 *No active ranges/services found. Check Panel 2 API URL/Key or Range API.*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, preferEdit);
+  }
+  const services = getPanel2ServicesSummary(groupedBuckets);
+  const rows = [];
+  for (let i = 0; i < services.length; i += 2) {
+    const s1 = services[i];
+    const row = [{ text: `🟢 ${s1.service} (${s1.totalHits} Hits)`, callback_data: `p2_srv_${encodeURIComponent(s1.service)}`, style: 'primary' }];
+    if (services[i + 1]) {
+      const s2 = services[i + 1];
+      row.push({ text: `🟢 ${s2.service} (${s2.totalHits} Hits)`, callback_data: `p2_srv_${encodeURIComponent(s2.service)}`, style: 'primary' });
+    }
+    rows.push(row);
+  }
+  rows.push([{ text: `⚡ Send All (${groupedBuckets.length})`, callback_data: `p2_push_${encodeURIComponent('__ALL__')}`, style: 'success' }]);
+  rows.push([{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]);
+
+  const srvLines = services.map((s) => `• 🟢 *${s.service}* — *${s.countryCount}* Countries | *${s.totalHits} Hits*`).join('\n');
+  return sendCleanBoard(ctx, `🔄 *PANEL 2 (NXV SMS) — STEP 1: SELECT SERVICE*\n${srvLines}\n\n🟩 *Tap a Service to view Countries & Hits:*`, { inline_keyboard: rows }, preferEdit);
+}
+
+async function openPanel2ServiceCountriesMenu(ctx, serviceName, preferEdit = true) {
+  const cleanSrv = cleanServiceTitle(serviceName || 'WhatsApp');
+  const groupedBuckets = await getPanel2GroupedRangesWithHits(false);
+  const srvBuckets = groupedBuckets.filter((b) => b.service.toLowerCase() === cleanSrv.toLowerCase()).sort((a, b) => b.hits - a.hits);
+  if (!srvBuckets.length) {
+    return openPanel2SyncServiceMenu(ctx, preferEdit);
+  }
+  const rows = [];
+  for (let i = 0; i < srvBuckets.length; i += 2) {
+    const b1 = srvBuckets[i];
+    const row = [{ text: formatCountryHitButtonLabel(b1), callback_data: `p2_push_${encodeURIComponent(b1.key)}`, style: 'primary' }];
+    if (srvBuckets[i + 1]) {
+      const b2 = srvBuckets[i + 1];
+      row.push({ text: formatCountryHitButtonLabel(b2), callback_data: `p2_push_${encodeURIComponent(b2.key)}`, style: 'primary' });
+    }
+    rows.push(row);
+  }
+  rows.push([{ text: `⚡ Send All ${cleanSrv} (${srvBuckets.length})`, callback_data: `p2_push_srv_${encodeURIComponent(cleanSrv)}`, style: 'success' }]);
+  rows.push([{ text: '⬅️ Back to Services', callback_data: 'p2_back_srv', style: 'danger' }]);
+
+  const countryLines = srvBuckets.map((b) => `• ${b.flag} *${b.countryName}* (\`${b.countryIso}\`) — *${b.hits} Hits*`).join('\n');
+  return sendCleanBoard(ctx, `🌍 *${cleanSrv} — COUNTRIES & HITS*\n${countryLines}\n\n🟩 *Tap a Country to send to GET NUMBER:*`, { inline_keyboard: rows }, preferEdit);
 }
 
 async function sendNewNumberNotificationToUsers(summary) {
@@ -754,9 +824,17 @@ async function sendNewNumberNotificationToUsers(summary) {
   if (newlyBlocked.size > 0) { state.blockedUsers = [...new Set([...state.blockedUsers, ...newlyBlocked])]; await dbPut('users/blocked', state.blockedUsers); }
 }
 
-async function addPanel2BucketToGetNumber(ctx, bucketKey) {
+async function addPanel2BucketToGetNumber(ctx, targetSpec) {
   const buckets = await getPanel2GroupedRangesWithHits(false);
-  const targetBucket = bucketKey === '__ALL__' ? buckets : buckets.filter((b) => b.key === bucketKey);
+  let targetBucket = [];
+  if (targetSpec === '__ALL__') {
+    targetBucket = buckets;
+  } else if (String(targetSpec).startsWith('srv:')) {
+    const srvTarget = String(targetSpec).slice(4).toLowerCase();
+    targetBucket = buckets.filter((b) => b.service.toLowerCase() === srvTarget);
+  } else {
+    targetBucket = buckets.filter((b) => b.key === targetSpec);
+  }
   if (!targetBucket.length) return showAdminBoardInReplyMenu(ctx, 'No Panel 2 service/country range found to send to GET NUMBER.');
   const existingList = Array.isArray(state.panel2SyncedRanges) ? state.panel2SyncedRanges : [];
   let addedCount = 0;
@@ -769,13 +847,15 @@ async function addPanel2BucketToGetNumber(ctx, bucketKey) {
   state.panel2SyncedRanges = existingList;
   await dbPut('config/panel2SyncedRanges', state.panel2SyncedRanges);
 
-  if (bucketKey === '__ALL__') {
+  if (targetBucket.length > 1) {
     await sendNewNumberNotificationToUsers({ service: targetBucket[0].service || 'Numbers', countryLabel: 'Multiple Countries', countryName: 'Global', flag: '🌍', range: 'auto', count: targetBucket.length });
   } else {
     const b0 = targetBucket[0];
     await sendNewNumberNotificationToUsers({ service: b0.service, countryLabel: b0.countryLabel, countryName: b0.countryName, flag: b0.flag, range: b0.ranges[0] || 'auto', count: 1 });
   }
-  const labelText = bucketKey === '__ALL__' ? `Added ${targetBucket.length} Panel 2 items (${addedCount} new) to GET NUMBER & notified users.` : `Added ${targetBucket[0].countryLabel} (${targetBucket[0].countryIso}) • ${targetBucket[0].service} to GET NUMBER & notified users.`;
+  const labelText = targetBucket.length > 1
+    ? `Added ${targetBucket.length} Panel 2 items (${addedCount} new) to GET NUMBER & notified users.`
+    : `Added ${targetBucket[0].countryLabel} (${targetBucket[0].countryIso}) • ${targetBucket[0].service} (${targetBucket[0].hits} Hits) to GET NUMBER & notified users.`;
   return showAdminBoardInReplyMenu(ctx, labelText);
 }
 
@@ -895,7 +975,7 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
       records: activeRanges.filter((r) => r && typeof r === 'object').map((r) => {
         const rng = String(r.range || '').trim();
         const cInfo = resolveCountryInfo(rng.replace(/x+$/i, ''), rng.replace(/x+$/i, ''));
-        return { range: rng, service: String(r.service || 'WhatsApp').trim(), tag: r.tag || 'General', hits: extractHitsValue(r), country: cInfo.name, panelId: 'panel2' };
+        return { range: rng, service: cleanServiceTitle(r.service || 'WhatsApp'), tag: r.tag || 'General', hits: extractHitsValue(r), country: cInfo.name, panelId: 'panel2' };
       }),
       error: ''
     };
@@ -1088,12 +1168,14 @@ async function requestGetNumberFromIms(service = 'Telegram', range = '', country
   const cleanService = String(service || 'Telegram').trim() || 'Telegram';
   const hits = pickMultipleCustomNumbersFromPool(cleanService, range, countryHint, 1);
   if (hits.length > 0) {
+    console.log('[NUM_SOURCE]', { source: 'pool', panelId: hits[0]?.panelId || 'unknown', phone: hits[0]?.phone, country: hits[0]?.countryName });
     await dbPut('customNumbers/list', state.customNumbers);
     const payload = buildSessionPayloadFromEntries(hits, cleanService);
     if (payload) return payload;
   }
   const liveHits = await fetchLiveFallbackEntriesFromPanels(cleanService, range, countryHint, 1);
   if (liveHits.length > 0) {
+    console.log('[NUM_SOURCE]', { source: 'live_panel', panelId: liveHits[0]?.panelId || 'unknown', phone: liveHits[0]?.phone, orderId: liveHits[0]?.orderId || null });
     const payload = buildSessionPayloadFromEntries(liveHits, cleanService);
     if (payload) return payload;
   }
@@ -1288,22 +1370,30 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
   for (const c of state.customNumbers || []) {
     if (!c || c.used || String(c.service || '').toLowerCase() !== cleanService.toLowerCase()) continue;
     const cInfo = resolveCountryInfo(c.countryName || c.phone, c.phone);
-    if (!seenCountries.has(cInfo.key)) seenCountries.set(cInfo.key, { label: cInfo.label, flag: cInfo.flag, iso: cInfo.iso, countryName: cInfo.name });
+    if (!seenCountries.has(cInfo.key)) seenCountries.set(cInfo.key, { label: cInfo.label, flag: cInfo.flag, iso: cInfo.iso, countryName: cInfo.name, hits: 0 });
   }
   for (const p2 of state.panel2SyncedRanges || []) {
     if (!p2 || String(p2.service || '').toLowerCase() !== cleanService.toLowerCase()) continue;
     const cInfo = resolveCountryInfo(p2.countryName || p2.countryLabel || '');
     const cKey = p2.countryKey || cInfo.key;
-    if (!seenCountries.has(cKey)) seenCountries.set(cKey, { label: p2.countryLabel || cInfo.label, flag: p2.flag || cInfo.flag, iso: p2.countryIso || cInfo.iso, countryName: p2.countryName || cInfo.name });
+    const existing = seenCountries.get(cKey);
+    const bHits = Number(p2.hits || 0);
+    if (!existing) {
+      seenCountries.set(cKey, { label: p2.countryLabel || cInfo.label, flag: p2.flag || cInfo.flag, iso: p2.countryIso || cInfo.iso, countryName: p2.countryName || cInfo.name, hits: bHits });
+    } else {
+      existing.hits = Math.max(existing.hits, bHits);
+    }
   }
   const countryList = [...seenCountries.values()].slice(0, 24);
   const rows = [[{ text: '🌐 Auto Country', callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__auto`, style: 'success' }]];
   for (let i = 0; i < countryList.length; i += 2) {
     const c1 = countryList[i];
-    const row = [{ text: `${c1.flag || ''} ${c1.countryName} (${c1.iso})`.trim(), callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c1.countryName)}`, style: 'primary' }];
+    const lbl1 = `${c1.flag || ''} ${c1.countryName} (${c1.iso})${c1.hits > 0 ? ` • ${c1.hits} Hits` : ''}`.trim();
+    const row = [{ text: lbl1, callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c1.countryName)}`, style: 'primary' }];
     if (countryList[i + 1]) {
       const c2 = countryList[i + 1];
-      row.push({ text: `${c2.flag || ''} ${c2.countryName} (${c2.iso})`.trim(), callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c2.countryName)}`, style: 'primary' });
+      const lbl2 = `${c2.flag || ''} ${c2.countryName} (${c2.iso})${c2.hits > 0 ? ` • ${c2.hits} Hits` : ''}`.trim();
+      row.push({ text: lbl2, callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__${encodeURIComponent(c2.countryName)}`, style: 'primary' });
     }
     rows.push(row);
   }
@@ -1665,22 +1755,8 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   await ctx.answerCbQuery(`Syncing ${pid.toUpperCase()}...`);
 
   if (pid === 'panel2') {
-    const groupedBuckets = await getPanel2GroupedRangesWithHits(true);
-    if (!groupedBuckets.length) return sendCleanBoard(ctx, `🔄 *SYNC PANEL 2 (NXV SMS)*\n🟩 *No active ranges/services found. Check Panel 2 API URL/Key or Range API.*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, true);
-    const rows = [[{ text: `⚡ Send All (${groupedBuckets.length})`, callback_data: `p2_push_${encodeURIComponent('__ALL__')}`, style: 'success' }]];
-    const topBuckets = groupedBuckets.slice(0, 20);
-    for (let i = 0; i < topBuckets.length; i += 2) {
-      const b1 = topBuckets[i];
-      const row = [{ text: formatSyncHitLine(b1), callback_data: `p2_push_${encodeURIComponent(b1.key)}`, style: 'primary' }];
-      if (topBuckets[i + 1]) {
-        const b2 = topBuckets[i + 1];
-        row.push({ text: formatSyncHitLine(b2), callback_data: `p2_push_${encodeURIComponent(b2.key)}`, style: 'primary' });
-      }
-      rows.push(row);
-    }
-    rows.push([{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]);
-    const hitSummary = topBuckets.slice(0, 14).map((b) => `• ${b.flag} *${b.countryName}* — *${b.service}* (*${b.hits}*)`).join('\n');
-    return sendCleanBoard(ctx, `🔄 *PANEL 2 (NXV SMS) SYNC & HITS*\n${hitSummary}\n\n🟩 *Tap any button to send to GET NUMBER:*`, { inline_keyboard: rows }, true);
+    await getPanel2GroupedRangesWithHits(true);
+    return openPanel2SyncServiceMenu(ctx, true);
   }
 
   const fetched = await fetchPanelRawNumberRecords(pid);
@@ -1711,7 +1787,29 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   return sendCleanBoard(ctx, `🔄 *SYNC UNADDED & NEW NUMBERS — ${pid.toUpperCase()}*\n${infoSections}\n🟩 *Select a country to add into GET NUMBER or import all:*`, { inline_keyboard: rows }, true);
 });
 
-bot.action(/^p2_push_(.+)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await ctx.answerCbQuery('Sending to GET NUMBER...'); return addPanel2BucketToGetNumber(ctx, decodeURIComponent(ctx.match[1] || '')); });
+bot.action(/^p2_srv_(.+)$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await ctx.answerCbQuery();
+  return openPanel2ServiceCountriesMenu(ctx, decodeURIComponent(ctx.match[1] || 'WhatsApp'), true);
+});
+
+bot.action('p2_back_srv', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await ctx.answerCbQuery();
+  return openPanel2SyncServiceMenu(ctx, true);
+});
+
+bot.action(/^p2_push_srv_(.+)$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await ctx.answerCbQuery('Sending service to GET NUMBER...');
+  return addPanel2BucketToGetNumber(ctx, `srv:${decodeURIComponent(ctx.match[1] || '')}`);
+});
+
+bot.action(/^p2_push_(.+)$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await ctx.answerCbQuery('Sending to GET NUMBER...');
+  return addPanel2BucketToGetNumber(ctx, decodeURIComponent(ctx.match[1] || ''));
+});
 
 bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
