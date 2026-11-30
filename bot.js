@@ -326,12 +326,22 @@ function resolveCountryInfo(primaryInput, secondaryInput = '') {
   return { key: 'global', name: 'Global', iso: 'GL', label: '🌍 Global', flag: '🌍', dial: '' };
 }
 
-function normalizePhone(raw) {
+function isValidNumberForCountry(digits, cInfo) {
+  const cleanDigits = String(digits || '').replace(/[^\d]/g, '');
+  return cleanDigits.length >= 7 && cleanDigits.length <= 15;
+}
+
+function normalizePhone(raw, countryHint = '') {
   const s = String(raw || '').trim();
   if (!s || /[xX*]{2,}/.test(s)) return null;
   let digits = s.replace(/[^\d]/g, '');
   if (digits.startsWith('00') && digits.length > 8) digits = digits.slice(2);
-  return digits.length >= 7 && digits.length <= 15 ? `+${digits}` : null;
+  const cInfo = countryHint ? resolveCountryInfo(countryHint, digits) : resolveCountryInfo(digits);
+  if (cInfo?.dial && digits.startsWith(`${cInfo.dial}${cInfo.dial}`)) {
+    digits = digits.slice(cInfo.dial.length);
+  }
+  if (!isValidNumberForCountry(digits, cInfo)) return null;
+  return `+${digits}`;
 }
 
 function parseNumbersFromInput(rawText) {
@@ -376,7 +386,8 @@ function applyCountryDialIfMissing(rawPhone, countryInput = '') {
       digits = `${cInfo.dial}${digits}`;
     }
   }
-  return digits.length >= 7 && digits.length <= 15 ? `+${digits}` : null;
+  if (!isValidNumberForCountry(digits, cInfo)) return null;
+  return `+${digits}`;
 }
 
 function maskPhoneForPublicChannel(rawPhone) {
@@ -718,6 +729,10 @@ async function getPanel2GroupedRangesWithHits(forceRefresh = false) {
   return sorted;
 }
 
+function formatSyncHitLine(bucket) {
+  return `${bucket.flag} ${bucket.countryName} — ${bucket.service}\n       (${bucket.hits})`;
+}
+
 async function addPanel2BucketToGetNumber(ctx, bucketKey) {
   const buckets = await getPanel2GroupedRangesWithHits(false);
   const targetBucket = bucketKey === '__ALL__' ? buckets : buckets.filter((b) => b.key === bucketKey);
@@ -799,15 +814,15 @@ function extractRecordsFromUniversalPayload(rawData, depth = 0) {
   return [];
 }
 
-function extractRealPhoneFromNxvResponse(data = {}, fallbackDial = '') {
+function extractRealPhoneFromNxvResponse(data = {}, countryHint = '') {
   const candidates = [data.number, data.phone, data.phone_number, data.phoneNumber, data.msisdn, data.mobile, data.data?.number, data.data?.phone, data.data?.phone_number, data.data?.msisdn, data.result?.number, data.result?.phone];
   for (const cand of candidates) {
-    const norm = normalizePhone(cand);
+    const norm = normalizePhone(cand, countryHint);
     if (norm) return norm;
   }
   for (const cand of candidates) {
     if (!cand || /[xX*]{2,}/.test(String(cand))) continue;
-    const withDial = applyCountryDialIfMissing(cand, fallbackDial);
+    const withDial = applyCountryDialIfMissing(cand, countryHint);
     if (withDial) return withDial;
   }
   return null;
@@ -834,16 +849,16 @@ async function fetchNxvSingleNumber(service = 'Telegram', range = '', countryHin
     }
   }
   const attemptQueries = candidateRanges.length ? candidateRanges.slice(0, 4).map((rng) => ({ service: cleanSrv, range: rng })) : [{ service: cleanSrv }];
-  const cInfoHint = resolveCountryInfo(countryHint || candidateRanges[0] || '');
   const results = await Promise.allSettled(attemptQueries.map((query) => callPanelRequest(`${root}/get-number`, query, 4500, 'panel2', 'get').then((res) => res?.data || {})));
   for (let i = 0; i < results.length; i += 1) {
     if (results[i].status !== 'fulfilled') continue;
     const data = results[i].value || {};
     if (data.success === false) continue;
-    const phone = extractRealPhoneFromNxvResponse(data, cInfoHint.dial || attemptQueries[i]?.range || '');
+    const effectiveCountry = String(data.country || data.country_name || countryHint || data.data?.country || '').trim();
+    const phone = extractRealPhoneFromNxvResponse(data, effectiveCountry);
     if (!phone) continue;
     const orderId = String(data.orderId || data.order_id || data.id || data.data?.orderId || data.data?.order_id || '').trim();
-    const cInfo = resolveCountryInfo(String(data.country || data.country_name || countryHint || data.data?.country || '').trim() || phone, phone);
+    const cInfo = resolveCountryInfo(effectiveCountry || phone, phone);
     return { service: cleanSrv, phone, orderId: orderId || null, panelId: 'panel2', countryKey: cInfo.key, countryName: cInfo.name, countryIso: cInfo.iso, countryLabel: cInfo.label, flag: cInfo.flag, dial: cInfo.dial, range: phone.replace(/^\+/, '').slice(0, 6), used: true };
   }
   return null;
@@ -989,12 +1004,12 @@ function pickMultipleCustomNumbersFromPool(service = 'Telegram', range = '', cou
 
 function buildSessionPayloadFromEntries(entries = [], fallbackService = 'Telegram') {
   const cleanService = String(fallbackService || 'Telegram').trim() || 'Telegram';
-  const validEntries = entries.filter((hit) => hit && normalizePhone(hit.phone));
+  const validEntries = entries.filter((hit) => hit && normalizePhone(hit.phone, hit.countryName || hit.countryLabel));
   if (!validEntries.length) return null;
   const items = validEntries.map((hit, index) => {
-    const cInfo = resolveCountryInfo(hit.phone, hit.countryName || hit.range);
+    const cInfo = resolveCountryInfo(hit.countryName || hit.phone, hit.phone);
     const pid = normalizePanelId(hit.panelId || getActiveSyncPanelId());
-    return { slot: index + 1, panelId: pid, service: cleanService, range: hit.range || 'auto', phone: normalizePhone(hit.phone), orderId: hit.orderId || `POOL-${pid}-${Date.now()}-${index + 1}`, countryKey: cInfo.key, countryName: cInfo.name, countryIso: cInfo.iso, countryLabel: cInfo.label, flag: cInfo.flag, dial: cInfo.dial, otp: null, otpDelivered: false };
+    return { slot: index + 1, panelId: pid, service: cleanService, range: hit.range || 'auto', phone: normalizePhone(hit.phone, hit.countryName || hit.countryLabel), orderId: hit.orderId || `POOL-${pid}-${Date.now()}-${index + 1}`, countryKey: cInfo.key, countryName: cInfo.name, countryIso: cInfo.iso, countryLabel: cInfo.label, flag: cInfo.flag, dial: cInfo.dial, otp: null, otpDelivered: false };
   });
   return { ...items[0], items };
 }
@@ -1285,7 +1300,7 @@ function formatDisplayedPhoneNumber(rawPhone, dial, stripCC) {
 }
 
 function buildNumberCard(sess) {
-  const items = (Array.isArray(sess.items) && sess.items.length ? sess.items : [sess.item]).filter((entry) => entry && normalizePhone(entry.phone));
+  const items = (Array.isArray(sess.items) && sess.items.length ? sess.items : [sess.item]).filter((entry) => entry && normalizePhone(entry.phone, entry.countryName || entry.countryLabel));
   const primary = items[0];
   const serviceName = primary.service || 'WhatsApp';
   const currentCountry = primary.countryName || sess.countryName || 'auto';
@@ -1478,7 +1493,7 @@ async function pollActiveSessionsForOtp() {
     const tasks = [];
     for (const [uid, sess] of state.userSession.entries()) {
       if (!sess || sess.autoChecker === false) continue;
-      const entries = (Array.isArray(sess.items) && sess.items.length ? sess.items : sess.item ? [sess.item] : []).filter((e) => e && normalizePhone(e.phone) && !e.otpDelivered);
+      const entries = (Array.isArray(sess.items) && sess.items.length ? sess.items : sess.item ? [sess.item] : []).filter((e) => e && normalizePhone(e.phone, e.countryName || e.countryLabel) && !e.otpDelivered);
       if (!entries.length) continue;
       tasks.push((async () => {
         let anyUpdated = false;
@@ -1702,12 +1717,15 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
     const topBuckets = groupedBuckets.slice(0, 20);
     for (let i = 0; i < topBuckets.length; i += 2) {
       const b1 = topBuckets[i];
-      const row = [{ text: `${b1.flag} ${b1.countryName} • ${b1.service} (${b1.hits} Hits)`, callback_data: `p2_push_${encodeURIComponent(b1.key)}`, style: 'primary' }];
-      if (topBuckets[i + 1]) row.push({ text: `${topBuckets[i + 1].flag} ${topBuckets[i + 1].countryName} • ${topBuckets[i + 1].service} (${topBuckets[i + 1].hits} Hits)`, callback_data: `p2_push_${encodeURIComponent(topBuckets[i + 1].key)}`, style: 'primary' });
+      const row = [{ text: formatSyncHitLine(b1), callback_data: `p2_push_${encodeURIComponent(b1.key)}`, style: 'primary' }];
+      if (topBuckets[i + 1]) {
+        const b2 = topBuckets[i + 1];
+        row.push({ text: formatSyncHitLine(b2), callback_data: `p2_push_${encodeURIComponent(b2.key)}`, style: 'primary' });
+      }
       rows.push(row);
     }
     rows.push([{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]);
-    const hitSummary = topBuckets.slice(0, 14).map((b) => `• ${b.flag} *${b.countryName}* (${b.countryIso}) • *${b.service}* — *${b.hits} Hits*`).join('\n');
+    const hitSummary = topBuckets.slice(0, 14).map((b) => `• ${b.flag} *${b.countryName}* — *${b.service}*\n       *(${b.hits})*`).join('\n');
     return sendCleanBoard(ctx, `🔄 *PANEL 2 (NXV SMS) SYNC & HITS*\n${hitSummary}\n\n🟩 *Tap any button to send to GET NUMBER:*`, { inline_keyboard: rows }, true);
   }
 
