@@ -1,23 +1,22 @@
-require('dotenv').config();
 const { Telegraf, Markup } = require('telegraf');
 const axios = require('axios');
-const express = require('express');
+const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
 // ==========================================
 // 1. CONFIGURATION & ENVIRONMENT
 // ==========================================
-const BOT_TOKEN = process.env.BOT_TOKEN || '';
+const BOT_TOKEN = String(process.env.BOT_TOKEN || '').trim();
 const ADMIN_IDS = String(process.env.ADMIN_IDS || '')
   .split(',')
   .map((id) => Number(id.trim()))
   .filter(Boolean);
 
-const FIREBASE_DB_URL = String(process.env.FIREBASE_DB_URL || '').replace(/\/+$/, '');
+const FIREBASE_DB_URL = String(process.env.FIREBASE_DB_URL || '').trim().replace(/\/+$/, '');
 const FIREBASE_DB_SECRET = String(process.env.FIREBASE_DB_SECRET || '').trim();
 const PORT = Number(process.env.PORT || 10000);
-const SELF_URL = String(process.env.SELF_URL || '').trim();
+const SELF_URL = String(process.env.SELF_URL || process.env.RENDER_EXTERNAL_URL || '').trim();
 
 const DEFAULT_PANEL1_CONFIG = {
   apiUrl: String(process.env.PANEL1_API_URL || process.env.IMS_API_URL || 'https://imssms.org').replace(/\/+$/, ''),
@@ -49,16 +48,14 @@ const state = {
     panel1: { ...DEFAULT_PANEL1_CONFIG },
     panel2: { ...DEFAULT_PANEL2_CONFIG }
   },
-  // উভয় প্যানেলের সব নম্বর একসাথেই এই পুলে থাকবে (প্রতিটির সাথে panelId ও orderId সেভ থাকবে)
-  customNumbers: [], // [{ service, phone, orderId, panelId, countryKey, countryName, countryIso, countryLabel, flag, range, used, addedAt }]
+  customNumbers: [],
   numberHistory: [],
   users: new Map(),
   userSession: new Map(),
   adminWizard: new Map(),
   syncCache: new Map(),
   cachedRanges: null,
-  // ০.০১ সেকেন্ডে নম্বর পরিবর্তনের জন্য কম্বাইন্ড ও প্যানেল-ভিত্তিক ইন-মেমরি ফাস্ট বাফার
-  combinedFastBuffer: new Map(), // key: `${service}__${country}` -> array of items from both panels
+  combinedFastBuffer: new Map(),
   panel2RangesCache: { data: [], updatedAt: 0 }
 };
 
@@ -696,7 +693,6 @@ function pickMultipleCombinedNumbersFromPool(service, range = 'auto', countryHin
   const cleanCnt = String(countryHint || '').trim().toLowerCase();
   const targetCountry = cleanCnt && cleanCnt !== 'auto' ? resolveCountryInfo(cleanCnt) : null;
 
-  // উভয় প্যানেলের সব অব্যবহৃত নম্বর একসাথেই নেওয়া হবে (নিজস্ব panelId ও orderId অক্ষুণ্ণ রেখে)
   const picked = [];
   for (const item of state.customNumbers || []) {
     if (!item || item.used) continue;
@@ -748,7 +744,6 @@ function buildSessionPayloadFromEntries(entries = [], service = 'Telegram') {
   };
 }
 
-// উভয় প্যানেল থেকে ব্যাকগ্রাউন্ডে নম্বর এনে কম্বাইন্ড বাফারে রাখা (০.০১ সেকেন্ড রেসপন্সের জন্য)
 async function refillCombinedBuffer(service = 'Telegram', countryHint = '', targetCount = 6) {
   const key = buildBufferKey(service, countryHint);
   const current = state.combinedFastBuffer.get(key) || [];
@@ -757,7 +752,6 @@ async function refillCombinedBuffer(service = 'Telegram', countryHint = '', targ
   const needed = targetCount - current.length;
   const existingDigits = new Set(current.map((x) => String(x.phone || '').replace(/[^\d]/g, '')));
 
-  // ১. প্রথমে পুলে থাকা (Panel 1 + Panel 2) অব্যবহৃত নম্বর নেওয়া
   const poolHits = pickMultipleCombinedNumbersFromPool(service, 'auto', countryHint, needed);
   if (poolHits.length > 0) {
     dbPut('customNumbers/list', state.customNumbers).catch(() => {});
@@ -771,7 +765,6 @@ async function refillCombinedBuffer(service = 'Telegram', countryHint = '', targ
     }
   }
 
-  // ২. আরও নম্বর প্রয়োজন হলে এবং নির্দিষ্ট দেশ না চাইলে Panel 2 (NXV) লাইভ API থেকে এনে বাফারে যোগ করা
   const stillNeeded = targetCount - current.length;
   if (stillNeeded > 0 && (!countryHint || countryHint.toLowerCase() === 'auto') && isPanelConfigured('panel2')) {
     const jobs = Array.from({ length: stillNeeded }, () =>
@@ -792,7 +785,6 @@ async function refillCombinedBuffer(service = 'Telegram', countryHint = '', targ
   state.combinedFastBuffer.set(key, current);
 }
 
-// উভয় প্যানেল মিলিয়ে ০.০১ সেকেন্ডে ৩টি নম্বর নেওয়া
 async function getFastCombinedNumbers(service = 'Telegram', countryHint = '', count = 3) {
   const key = buildBufferKey(service, countryHint);
   const autoKey = buildBufferKey(service, 'auto');
@@ -813,7 +805,6 @@ async function getFastCombinedNumbers(service = 'Telegram', countryHint = '', co
     return picked;
   }
 
-  // বাফারে কম থাকলে সাথে সাথে পুল + লাইভ প্যানেল থেকে নেওয়া
   const needed = count - buf.length;
   const poolHits = pickMultipleCombinedNumbersFromPool(service, 'auto', countryHint, needed);
   if (poolHits.length > 0) {
@@ -842,7 +833,6 @@ async function requestCombinedNumbersWithRange(service, range = 'auto', countryH
     return buildSessionPayloadFromEntries(hits, service);
   }
 
-  // পুলে না থাকলে Panel 1 লাইভ API থেকে খোঁজা
   if (isPanelConfigured('panel1')) {
     const { records } = await fetchPanelRawNumberRecords('panel1');
     const targetCountry =
@@ -1024,7 +1014,6 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
     state.userSession.set(ctx.from.id, sess);
 
     const card = buildNumberCard(sess);
-    // ০.০১ সেকেন্ডে কার্ড দেখানো
     const sent = await sendCleanBoard(ctx, card.text, card.reply_markup, preferEdit);
     if (sent?.message_id) {
       sess.cardMsgId = sent.message_id;
@@ -1032,7 +1021,6 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
       state.userSession.set(ctx.from.id, sess);
     }
 
-    // ব্যাকগ্রাউন্ডে সেভ এবং OTP চেক
     saveNumberToHistory(ctx.from.id, { ...resMeta, items: threeItems }).catch(() => {});
     pollActiveSessionsForOtp().catch(() => {});
   } catch (err) {
@@ -1146,7 +1134,6 @@ async function pollActiveSessionsForOtp() {
         if (sess.otpDelivered) break;
         const itemPid = normalizePanelId(item.panelId || 'panel1');
 
-        // ১. নম্বরটি Panel 2 (NXV SMS)-এর হলে শুধু Panel 2 থেকেই OTP চেক করবে
         if (itemPid === 'panel2') {
           if (item.orderId) {
             const nxvRes = await checkNxvOrderOtp(item.orderId);
@@ -1170,7 +1157,6 @@ async function pollActiveSessionsForOtp() {
           }
         }
 
-        // ২. নম্বরটি Panel 1 (IMS)-এর হলে শুধু Panel 1 থেকেই OTP চেক করবে
         if (itemPid === 'panel1' && panel1Messages.length > 0) {
           const targetDigits = String(item.phone || '').replace(/[^\d]/g, '');
           for (const msg of panel1Messages) {
@@ -1249,7 +1235,6 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
   const cleanService = String(service || 'Telegram').trim() || 'Telegram';
   const seenCountries = new Map();
 
-  // উভয় প্যানেলের সব অব্যবহৃত নম্বর একসাথেই দেশের লিস্টে দেখাবে
   for (const c of state.customNumbers || []) {
     if (!c || c.used || String(c.service || '').toLowerCase() !== cleanService.toLowerCase()) continue;
     const cInfo = resolveCountryInfo(c.countryName || c.phone, c.phone);
@@ -1546,7 +1531,6 @@ bot.hears('💠 ADMIN PANEL', async (ctx) => {
   await showAdminBoardInReplyMenu(ctx, '', false);
 });
 
-// Service & Country Callbacks
 bot.action('back_services', async (ctx) => {
   await ctx.answerCbQuery().catch(() => {});
   await openServiceMenu(ctx, true);
@@ -1585,7 +1569,6 @@ bot.action('toggle_cc', async (ctx) => {
   await sendCleanBoard(ctx, card.text, card.reply_markup, true);
 });
 
-// Admin Navigation Callbacks
 bot.action('adm_back_main', async (ctx) => {
   if (!isAdmin(ctx.from.id)) return;
   await ctx.answerCbQuery().catch(() => {});
@@ -1650,7 +1633,6 @@ bot.action('adm_nxv_status', async (ctx) => {
   );
 });
 
-// Panel Sync Handler
 bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   if (!isAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
@@ -1717,7 +1699,6 @@ bot.action(/^adm_sync_add_(panel1|panel2)__(.+)$/, async (ctx) => {
   });
 });
 
-// Add Number Wizard (Panel 1 or Panel 2 tagged)
 bot.action(/^adm_add_num_(panel1|panel2)$/, async (ctx) => {
   if (!isAdmin(ctx.from.id)) return;
   await ctx.answerCbQuery().catch(() => {});
@@ -1749,7 +1730,6 @@ bot.action('adm_broadcast_start', async (ctx) => {
   await ctx.reply('📢 সব ইউজারকে পাঠানোর জন্য মেসেজটি লিখুন:');
 });
 
-// API URL & Key Config Wizards
 bot.action(/^adm_cfg_(p1|p2)_(url|key)$/, async (ctx) => {
   if (!isAdmin(ctx.from.id)) return;
   await ctx.answerCbQuery().catch(() => {});
@@ -1761,7 +1741,6 @@ bot.action(/^adm_cfg_(p1|p2)_(url|key)$/, async (ctx) => {
   });
 });
 
-// Text Input Handler for Admin Wizards
 bot.on('text', async (ctx, next) => {
   const uid = Number(ctx.from.id);
   if (!isAdmin(uid) || !state.adminWizard.has(uid)) return next();
@@ -1827,22 +1806,26 @@ bot.on('text', async (ctx, next) => {
 // ==========================================
 // 13. HTTP KEEP-ALIVE SERVER & LAUNCH
 // ==========================================
-const app = express();
-app.get('/', (req, res) => {
-  res.status(200).send('OTP Bot Running (Dual Panel Active + 0.01s Fast Mode)');
-});
-app.get('/health', (req, res) => {
-  res.json({
-    ok: true,
-    panel1Active: state.panels.panel1.enabled,
-    panel2Active: state.panels.panel2.enabled,
-    combinedBuffer: [...state.combinedFastBuffer.values()].reduce((a, b) => a + b.length, 0)
+http
+  .createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          panel1Active: state.panels.panel1.enabled,
+          panel2Active: state.panels.panel2.enabled,
+          combinedBuffer: [...state.combinedFastBuffer.values()].reduce((a, b) => a + b.length, 0)
+        })
+      );
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('OTP Bot Running (Dual Panel Active + 0.01s Fast Mode)');
+  })
+  .listen(PORT, () => {
+    console.log(`HTTP server listening on port ${PORT}`);
   });
-});
-
-app.listen(PORT, () => {
-  console.log(`HTTP server listening on port ${PORT}`);
-});
 
 if (SELF_URL) {
   setInterval(() => {
@@ -1854,7 +1837,6 @@ if (SELF_URL) {
   await loadInitialStateFromDb();
   ensurePanelDefaults();
 
-  // উভয় প্যানেল থেকে কম্বাইন্ড ০.০১ সেকেন্ড ফাস্ট বাফার লোড
   Promise.all([
     refillCombinedBuffer('WhatsApp', '', 6),
     refillCombinedBuffer('Telegram', '', 6),
