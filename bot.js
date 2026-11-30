@@ -178,6 +178,7 @@ const state = {
   apiKey: IMS_DEFAULT_TOKEN,
   panel2Url: PANEL2_DEFAULT_URL,
   panel2Key: PANEL2_DEFAULT_TOKEN,
+  panel2SyncedRanges: [],
   customNumbers: [],
   joinCheckEnabled: true,
   mainGroupLink: process.env.MAIN_GROUP_LINK || 'https://t.me/nhbdofficial',
@@ -1039,6 +1040,102 @@ async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
   return state.cachedRanges?.panelId === pid ? state.cachedRanges.items : [];
 }
 
+async function getPanel2GroupedRangesWithHits() {
+  if (!isPanelConfigured('panel2')) return [];
+  const rawList = await fetchActiveRanges('panel2');
+  const map = new Map();
+
+  for (const r of rawList) {
+    if (!r || typeof r !== 'object') continue;
+    const rawRange = String(r.range || '').trim();
+    const rawService = String(r.service || 'Number').trim() || 'Number';
+    const lowerSrv = rawService.toLowerCase();
+    const cleanService =
+      lowerSrv === 'whatsapp'
+        ? 'WhatsApp'
+        : lowerSrv === 'facebook'
+        ? 'Facebook'
+        : lowerSrv === 'telegram'
+        ? 'Telegram'
+        : rawService.charAt(0).toUpperCase() + rawService.slice(1).toLowerCase();
+
+    const cInfo = resolveCountryInfo(rawRange.replace(/x+$/i, ''), rawRange.replace(/x+$/i, ''));
+    const key = `${cleanService.toLowerCase()}__${cInfo.key}`;
+    const hits = extractHitsValue(r);
+
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        service: cleanService,
+        countryKey: cInfo.key,
+        countryName: cInfo.name,
+        countryIso: cInfo.iso,
+        countryLabel: cInfo.label,
+        flag: cInfo.flag,
+        ranges: [],
+        hits: 0
+      });
+    }
+
+    const bucket = map.get(key);
+    if (rawRange && !bucket.ranges.includes(rawRange)) {
+      bucket.ranges.push(rawRange);
+    }
+    bucket.hits += hits;
+  }
+
+  return [...map.values()].sort((a, b) => b.hits - a.hits);
+}
+
+async function addPanel2BucketToGetNumber(ctx, bucketKey) {
+  const buckets = await getPanel2GroupedRangesWithHits();
+  const targetBucket =
+    bucketKey === '__ALL__'
+      ? buckets
+      : buckets.filter((b) => b.key === bucketKey);
+
+  if (!targetBucket.length) {
+    return showAdminBoardInReplyMenu(ctx, 'No Panel 2 service/country range found to send to GET NUMBER.');
+  }
+
+  const existingList = Array.isArray(state.panel2SyncedRanges) ? state.panel2SyncedRanges : [];
+  let addedCount = 0;
+
+  for (const b of targetBucket) {
+    const idx = existingList.findIndex((x) => x.key === b.key);
+    const entry = {
+      key: b.key,
+      service: b.service,
+      countryKey: b.countryKey,
+      countryName: b.countryName,
+      countryIso: b.countryIso,
+      countryLabel: b.countryLabel,
+      flag: b.flag,
+      range: b.ranges[0] || 'auto',
+      ranges: b.ranges,
+      hits: b.hits,
+      panelId: 'panel2',
+      addedAt: new Date().toISOString()
+    };
+    if (idx >= 0) {
+      existingList[idx] = entry;
+    } else {
+      existingList.push(entry);
+      addedCount += 1;
+    }
+  }
+
+  state.panel2SyncedRanges = existingList;
+  await dbPut('config/panel2SyncedRanges', state.panel2SyncedRanges);
+
+  const labelText =
+    bucketKey === '__ALL__'
+      ? `Sent ${targetBucket.length} Panel 2 service/country items (${addedCount} new) to GET NUMBER.`
+      : `Sent ${targetBucket[0].countryLabel} (${targetBucket[0].countryIso}) • ${targetBucket[0].service} [Hits: ${targetBucket[0].hits}] to GET NUMBER.`;
+
+  return showAdminBoardInReplyMenu(ctx, labelText);
+}
+
 async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) return null;
@@ -1241,59 +1338,86 @@ async function fetchPagedRecordsFromEndpoint(targetEndpoint, baseParams = {}, pi
   }
 }
 
-async function fetchNxvSingleNumber(service = 'Telegram', range = '') {
+async function fetchNxvSingleNumber(service = 'Telegram', range = '', countryHint = '') {
   if (!isPanelConfigured('panel2')) return null;
   const root = getPanelBaseUrl('panel2');
-  const query = { service: String(service || 'Telegram').trim() || 'Telegram' };
-  if (range && range !== 'auto') query.range = String(range).trim();
+  const cleanSrv = String(service || 'Telegram').trim() || 'Telegram';
 
-  try {
-    const res = await callPanelRequest(`${root}/get-number`, query, 7000, 'panel2', 'get');
-    const data = res?.data || {};
-    if (data.success === false) return null;
-
-    const rawPhone =
-      data.number ||
-      data.phone ||
-      data.phone_number ||
-      data.msisdn ||
-      data.data?.number ||
-      data.data?.phone ||
-      '';
-    const phone = normalizePhone(rawPhone);
-    if (!phone) return null;
-
-    const orderId = String(
-      data.orderId ||
-        data.order_id ||
-        data.id ||
-        data.data?.orderId ||
-        data.data?.order_id ||
-        ''
-    ).trim();
-
-    const rawRange = String(data.range || data.prefix || data.data?.range || '').trim();
-    const rawCountry = String(data.country || data.country_name || data.data?.country || '').trim();
-    const cInfo = resolveCountryInfo(rawCountry || phone, rawRange || phone);
-
-    return {
-      service: query.service,
-      phone,
-      orderId: orderId || null,
-      panelId: 'panel2',
-      countryKey: cInfo.key,
-      countryName: cInfo.name,
-      countryIso: cInfo.iso,
-      countryLabel: cInfo.label,
-      flag: cInfo.flag,
-      dial: cInfo.dial,
-      range: rawRange.replace(/x+$/i, '') || phone.replace(/^\+/, '').slice(0, 6),
-      used: true
-    };
-  } catch (e) {
-    console.error('[NXV GET-NUMBER ERR]:', e.response?.data || e.message);
-    return null;
+  let candidateRanges = [];
+  if (range && range !== 'auto') {
+    candidateRanges.push(String(range).trim());
+  } else {
+    const grouped = await getPanel2GroupedRangesWithHits();
+    const matchedBuckets = grouped.filter((b) => {
+      const srvOk = b.service.toLowerCase() === cleanSrv.toLowerCase();
+      if (!srvOk) return false;
+      if (!countryHint || countryHint === 'auto' || countryHint === 'global') return true;
+      const cHintLower = String(countryHint).toLowerCase();
+      return (
+        b.countryKey.toLowerCase() === cHintLower ||
+        b.countryName.toLowerCase().includes(cHintLower) ||
+        cHintLower.includes(b.countryName.toLowerCase())
+      );
+    });
+    for (const b of matchedBuckets) {
+      candidateRanges.push(...b.ranges);
+    }
   }
+
+  const attemptQueries = candidateRanges.length
+    ? candidateRanges.slice(0, 6).map((rng) => ({ service: cleanSrv, range: rng }))
+    : [{ service: cleanSrv }];
+
+  for (const query of attemptQueries) {
+    try {
+      const res = await callPanelRequest(`${root}/get-number`, query, 7000, 'panel2', 'get');
+      const data = res?.data || {};
+      if (data.success === false) continue;
+
+      const rawPhone =
+        data.number ||
+        data.phone ||
+        data.phone_number ||
+        data.msisdn ||
+        data.data?.number ||
+        data.data?.phone ||
+        '';
+      const phone = normalizePhone(rawPhone);
+      if (!phone) continue;
+
+      const orderId = String(
+        data.orderId ||
+          data.order_id ||
+          data.id ||
+          data.data?.orderId ||
+          data.data?.order_id ||
+          ''
+      ).trim();
+
+      const rawRange = String(data.range || data.prefix || query.range || data.data?.range || '').trim();
+      const rawCountry = String(data.country || data.country_name || countryHint || data.data?.country || '').trim();
+      const cInfo = resolveCountryInfo(rawCountry || phone, rawRange || phone);
+
+      return {
+        service: cleanSrv,
+        phone,
+        orderId: orderId || null,
+        panelId: 'panel2',
+        countryKey: cInfo.key,
+        countryName: cInfo.name,
+        countryIso: cInfo.iso,
+        countryLabel: cInfo.label,
+        flag: cInfo.flag,
+        dial: cInfo.dial,
+        range: rawRange.replace(/x+$/i, '') || phone.replace(/^\+/, '').slice(0, 6),
+        used: true
+      };
+    } catch (e) {
+      console.error('[NXV GET-NUMBER ERR]:', e.response?.data || e.message);
+    }
+  }
+
+  return null;
 }
 
 async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
@@ -1672,7 +1796,7 @@ async function fetchLiveFallbackEntriesFromPanels(service = 'Telegram', range = 
   if (isPanelConfigured('panel2')) {
     const nxvHits = [];
     for (let i = 0; i < limit; i += 1) {
-      const one = await fetchNxvSingleNumber(service, range);
+      const one = await fetchNxvSingleNumber(service, range, countryHint);
       if (!one || !one.phone) break;
       if (!matchesCountryFilter(one, countryHint)) continue;
       if (!nxvHits.some((x) => x.phone === one.phone)) {
@@ -2302,6 +2426,10 @@ async function openServiceMenu(ctx, preferEdit = false) {
     activeServices.add(String(c.service).trim());
   }
 
+  for (const p2 of state.panel2SyncedRanges || []) {
+    if (p2?.service) activeServices.add(String(p2.service).trim());
+  }
+
   const serviceList = activeServices.size
     ? [...activeServices]
     : ['Telegram', 'WhatsApp', 'Facebook', 'Instagram'];
@@ -2346,12 +2474,27 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
         label: cInfo.label,
         iso: cInfo.iso,
         countryName: cInfo.name,
-        range: c.range || 'auto'
+        range: c.range || 'auto',
+        hits: 0
       });
     }
   }
 
-  const countryList = [...seenCountries.values()];
+  for (const p2 of state.panel2SyncedRanges || []) {
+    if (!p2 || String(p2.service || '').toLowerCase() !== cleanService.toLowerCase()) continue;
+    const cKey = p2.countryKey || resolveCountryInfo(p2.countryName).key;
+    if (!seenCountries.has(cKey)) {
+      seenCountries.set(cKey, {
+        label: p2.countryLabel || resolveCountryInfo(p2.countryName).label,
+        iso: p2.countryIso || resolveCountryInfo(p2.countryName).iso,
+        countryName: p2.countryName || 'Global',
+        range: p2.range || (Array.isArray(p2.ranges) && p2.ranges[0]) || 'auto',
+        hits: Number(p2.hits || 0)
+      });
+    }
+  }
+
+  const countryList = [...seenCountries.values()].slice(0, 24);
   const rows = [
     [{ text: '🌐 Auto Country', callback_data: `get_num_${encodeURIComponent(cleanService)}__auto__auto`, style: 'success' }]
   ];
@@ -2397,6 +2540,7 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
   const totalOtps = state.otpStats.total;
   const unusedCustom = (state.customNumbers || []).filter((x) => !x.used).length;
   const usedCustom = (state.customNumbers || []).filter((x) => Boolean(x?.used)).length;
+  const p2SyncedCount = (state.panel2SyncedRanges || []).length;
   const uStats = getUserUsageCounts();
   const extraCount = (state.extraAdmins || []).length;
   const apiStatusText = statusData?.status === 'connected'
@@ -2414,7 +2558,7 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
     `🟨 *Panel 1 Key:* \`${maskImsToken(getPanelApiToken('panel1'))}\`\n` +
     `🟪 *Panel 2 URL:* \`${getPanelBaseUrl('panel2') || 'Not Set'}\` (${p2Ready ? 'Ready' : 'Not Set'})\n` +
     `🟨 *Panel 2 Key:* \`${maskImsToken(getPanelApiToken('panel2'))}\`\n` +
-    `🟩 *Number Pool:* *${unusedCustom} Ready* | *${usedCustom} Used*\n` +
+    `🟩 *Number Pool:* *${unusedCustom} Ready* | *${usedCustom} Used* | *P2 Synced: ${p2SyncedCount}*\n` +
     `🟦 *Main:* \`${state.mainGroupLink}\` (\`${state.mainGroupId || 'No ID'}\`)\n` +
     `🟩 *OTP:* \`${state.otpGroupLink}\` (\`${state.otpGroupId || 'No ID'}\`)\n` +
     `🟪 *Range:* \`${state.rangeGroupLink}\` (\`${state.rangeGroupId || 'No ID'}\`)\n` +
@@ -2439,11 +2583,12 @@ async function openSinglePanelManagerBoard(ctx, targetPanelId = 'panel1', prefer
   const unusedPanel = panelPool.filter((x) => !x.used).length;
   const usedPanel = panelPool.filter((x) => Boolean(x?.used)).length;
   const totalPanel = panelPool.length;
+  const p2SyncedCount = (state.panel2SyncedRanges || []).length;
   const title = pid === 'panel2' ? 'PANEL 2 (NXV SMS API)' : 'PANEL 1 (IMS PANEL)';
 
   const p2InfoLine =
     pid === 'panel2'
-      ? `📡 *Routes:* \`/get-number\`, \`/get-otp\`, \`/active-rangre\`, \`/balance\`\n`
+      ? `📡 *Synced to GET NUMBER:* *${p2SyncedCount}* Service/Country items\n`
       : '';
 
   const text =
@@ -3078,35 +3223,59 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   await ctx.answerCbQuery(`Checking ${pid.toUpperCase()}...`);
 
   if (pid === 'panel2') {
-    const ranges = await fetchActiveRanges('panel2');
-    if (!ranges.length) {
+    const groupedBuckets = await getPanel2GroupedRangesWithHits();
+    if (!groupedBuckets.length) {
       return sendCleanBoard(
         ctx,
-        `🔄 *SYNC ACTIVE RANGES — PANEL 2 (NXV SMS)*\n🟩 *No active ranges returned from /active-rangre right now.*`,
+        `🔄 *SYNC PANEL 2 (NXV SMS)*\n🟩 *No active ranges/services found.*`,
         { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] },
         true
       );
     }
 
-    const lines = ranges.slice(0, 15).map((r) => {
-      const rng = String(r.range || '').trim();
-      const srv = String(r.service || 'Number').trim();
-      const cInfo = resolveCountryInfo(rng.replace(/x+$/i, ''), rng.replace(/x+$/i, ''));
-      const hits = extractHitsValue(r);
-      return `• ${cInfo.flag} \`${rng}\` — *${srv}* (Hits: *${hits}*)`;
-    });
+    const rows = [
+      [
+        {
+          text: `⚡ Send All to GET NUMBER (${groupedBuckets.length})`,
+          callback_data: `p2_push_${encodeURIComponent('__ALL__')}`,
+          style: 'success'
+        }
+      ]
+    ];
+
+    const topBuckets = groupedBuckets.slice(0, 20);
+    for (let i = 0; i < topBuckets.length; i += 2) {
+      const b1 = topBuckets[i];
+      const row = [
+        {
+          text: `${b1.flag} ${b1.countryName} • ${b1.service} (${b1.hits} Hits)`,
+          callback_data: `p2_push_${encodeURIComponent(b1.key)}`,
+          style: 'primary'
+        }
+      ];
+      if (topBuckets[i + 1]) {
+        const b2 = topBuckets[i + 1];
+        row.push({
+          text: `${b2.flag} ${b2.countryName} • ${b2.service} (${b2.hits} Hits)`,
+          callback_data: `p2_push_${encodeURIComponent(b2.key)}`,
+          style: 'primary'
+        });
+      }
+      rows.push(row);
+    }
+    rows.push([{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]);
+
+    const hitSummary = topBuckets
+      .slice(0, 8)
+      .map((b) => `• ${b.flag} *${b.countryName}* — *${b.service}* | Hits: *${b.hits}*`)
+      .join('\n');
 
     const text =
-      `🔄 *PANEL 2 (NXV SMS) ACTIVE RANGES (${ranges.length})*\n` +
-      `${lines.join('\n')}\n\n` +
-      `🟩 *Live numbers from Panel 2 are automatically fetched via \`/get-number\` & OTP via \`/get-otp\`.*`;
+      `🔄 *PANEL 2 (NXV SMS) SYNC & HITS*\n` +
+      `${hitSummary}\n\n` +
+      `🟩 *Tap any Service • Country button to send to GET NUMBER:*`;
 
-    return sendCleanBoard(
-      ctx,
-      text,
-      { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] },
-      true
-    );
+    return sendCleanBoard(ctx, text, { inline_keyboard: rows }, true);
   }
 
   const fetched = await fetchPanelRawNumberRecords(pid);
@@ -3192,6 +3361,13 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
     `🟩 *Select a country to add into GET NUMBER or import all:*`;
 
   return sendCleanBoard(ctx, text, { inline_keyboard: rows }, true);
+});
+
+bot.action(/^p2_push_(.+)$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  const bucketKey = decodeURIComponent(ctx.match[1] || '');
+  await ctx.answerCbQuery('Sending to GET NUMBER...');
+  return addPanel2BucketToGetNumber(ctx, bucketKey);
 });
 
 bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
@@ -3940,7 +4116,7 @@ if (SELF_URL) {
 (async () => {
   if (FIREBASE_DB_URL) {
     const [
-      u, blk, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, customPool,
+      u, blk, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, p2SyncedDb, customPool,
       en, rngEn, rewEn, notifEn, shMode, jc,
       mLink, mId, oLink, oId, rLink, rId, own, extraAdminsDb, vUsers
     ] = await Promise.all([
@@ -3954,6 +4130,7 @@ if (SELF_URL) {
       dbGet('config/apiKey'),
       dbGet('config/panel2Url'),
       dbGet('config/panel2Key'),
+      dbGet('config/panel2SyncedRanges'),
       dbGet('customNumbers/list'),
       dbGet('config/apiUrlEnabled'),
       dbGet('config/rangeEnabled'),
@@ -3983,6 +4160,7 @@ if (SELF_URL) {
     if (key) state.apiKey = key;
     if (p2UrlDb) state.panel2Url = String(p2UrlDb).trim();
     if (p2KeyDb) state.panel2Key = p2KeyDb;
+    if (Array.isArray(p2SyncedDb)) state.panel2SyncedRanges = p2SyncedDb;
     if (Array.isArray(customPool)) state.customNumbers = customPool;
     if (typeof en === 'boolean') state.apiEnabled = en;
     if (typeof rngEn === 'boolean') state.rangeEnabled = rngEn;
