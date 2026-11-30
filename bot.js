@@ -369,10 +369,11 @@ function applyCountryDialIfMissing(rawPhone, countryInput = '') {
   if (!digits) return null;
   const cInfo = resolveCountryInfo(countryInput || digits, digits);
   if (countryInput && cInfo.dial) {
-    if (!digits.startsWith(cInfo.dial)) {
+    const doublePrefix = `${cInfo.dial}${cInfo.dial}`;
+    if (digits.startsWith(doublePrefix)) {
+      digits = digits.slice(cInfo.dial.length);
+    } else if (!digits.startsWith(cInfo.dial)) {
       digits = `${cInfo.dial}${digits}`;
-    } else if (cInfo.iso === 'MV' && digits.length > 10 && digits.startsWith('960960')) {
-      digits = digits.slice(3);
     }
   }
   return digits.length >= 7 && digits.length <= 15 ? `+${digits}` : null;
@@ -1273,8 +1274,13 @@ setInterval(async () => {
 }, TWENTY_MIN_MS);
 
 function formatDisplayedPhoneNumber(rawPhone, dial, stripCC) {
-  const digits = String(rawPhone || '').replace(/[^\d]/g, '');
-  if (stripCC && dial && digits.startsWith(dial)) return digits.slice(dial.length);
+  let digits = String(rawPhone || '').replace(/[^\d]/g, '');
+  if (dial && digits.startsWith(`${dial}${dial}`)) {
+    digits = digits.slice(dial.length);
+  }
+  if (stripCC && dial && digits.startsWith(dial)) {
+    return digits.slice(dial.length);
+  }
   return `+${digits}`;
 }
 
