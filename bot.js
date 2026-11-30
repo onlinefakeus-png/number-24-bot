@@ -368,7 +368,13 @@ function applyCountryDialIfMissing(rawPhone, countryInput = '') {
   if (digits.startsWith('00') && digits.length > 8) digits = digits.slice(2);
   if (!digits) return null;
   const cInfo = resolveCountryInfo(countryInput || digits, digits);
-  if (countryInput && cInfo.dial && !digits.startsWith(cInfo.dial)) digits = `${cInfo.dial}${digits}`;
+  if (countryInput && cInfo.dial) {
+    if (!digits.startsWith(cInfo.dial)) {
+      digits = `${cInfo.dial}${digits}`;
+    } else if (cInfo.iso === 'MV' && digits.length > 10 && digits.startsWith('960960')) {
+      digits = digits.slice(3);
+    }
+  }
   return digits.length >= 7 && digits.length <= 15 ? `+${digits}` : null;
 }
 
@@ -412,7 +418,11 @@ function getServiceShortTag(service) {
 
 function extractHitsValue(r) {
   if (!r || typeof r !== 'object') return 0;
-  const candidates = [r.hits, r.hit, r.hitCount, r.hit_count, r.totalHits, r.total_hits, r.count, r.total, r.traffic, r.clicks, r.available, r.active, r.data?.hits, r.data?.hit, r.data?.count];
+  const candidates = [
+    r.hits, r.hit, r.hitCount, r.hit_count, r.totalHits, r.total_hits,
+    r.count, r.total, r.traffic, r.clicks, r.available, r.active,
+    r.data?.hits, r.data?.hit, r.data?.count
+  ];
   for (const raw of candidates) {
     if (raw === undefined || raw === null || raw === '') continue;
     const num = Number(String(raw).replace(/[^\d.]/g, ''));
@@ -721,7 +731,13 @@ async function addPanel2BucketToGetNumber(ctx, bucketKey) {
   }
   state.panel2SyncedRanges = existingList;
   await dbPut('config/panel2SyncedRanges', state.panel2SyncedRanges);
-  const labelText = bucketKey === '__ALL__' ? `Sent ${targetBucket.length} Panel 2 service/country items (${addedCount} new) to GET NUMBER.` : `Sent ${targetBucket[0].countryLabel} (${targetBucket[0].countryIso}) • ${targetBucket[0].service} to GET NUMBER.`;
+  if (bucketKey === '__ALL__') {
+    await sendNewNumberNotificationToUsers({ service: targetBucket[0].service || 'Numbers', countryLabel: 'Multiple Countries', countryName: 'Global', flag: '🌍', range: 'auto', count: targetBucket.length });
+  } else {
+    const b0 = targetBucket[0];
+    await sendNewNumberNotificationToUsers({ service: b0.service, countryLabel: b0.countryLabel, countryName: b0.countryName, flag: b0.flag, range: b0.ranges[0] || 'auto', count: 1 });
+  }
+  const labelText = bucketKey === '__ALL__' ? `Sent ${targetBucket.length} Panel 2 service/country items (${addedCount} new) to GET NUMBER & notified users.` : `Sent ${targetBucket[0].countryLabel} (${targetBucket[0].countryIso}) • ${targetBucket[0].service} to GET NUMBER & notified users.`;
   return showAdminBoardInReplyMenu(ctx, labelText);
 }
 
@@ -929,6 +945,8 @@ async function commitSyncedCountryNumbers(ctx, countryKey, serviceName) {
   await dbPut('customNumbers/list', state.customNumbers);
   if (countryKey !== '__ALL__' && bucketsToProcess[0]) {
     await sendNewNumberNotificationToUsers({ service: srv, countryLabel: bucketsToProcess[0].countryLabel, countryName: bucketsToProcess[0].countryName, flag: bucketsToProcess[0].flag, range: addedEntries[0]?.range || bucketsToProcess[0].rangePrefix || 'auto', count: addedEntries.length });
+  } else {
+    await sendNewNumberNotificationToUsers({ service: srv, countryLabel: 'Multiple Countries', countryName: 'Global', flag: '🌍', range: 'auto', count: addedEntries.length });
   }
   return showAdminBoardInReplyMenu(ctx, `Imported ${addedEntries.length} new numbers (${srv} • ${pid.toUpperCase()})`);
 }
@@ -1683,7 +1701,7 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
       rows.push(row);
     }
     rows.push([{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]);
-    const hitSummary = topBuckets.slice(0, 12).map((b) => `• ${b.flag} *${b.countryName}* (${b.countryIso}) • *${b.service}* — *${b.hits} Hits*`).join('\n');
+    const hitSummary = topBuckets.slice(0, 14).map((b) => `• ${b.flag} *${b.countryName}* (${b.countryIso}) • *${b.service}* — *${b.hits} Hits*`).join('\n');
     return sendCleanBoard(ctx, `🔄 *PANEL 2 (NXV SMS) SYNC & HITS*\n${hitSummary}\n\n🟩 *Tap any button to send to GET NUMBER:*`, { inline_keyboard: rows }, true);
   }
 
