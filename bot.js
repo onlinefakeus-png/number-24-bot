@@ -27,7 +27,7 @@ if (!BOT_TOKEN) {
 }
 
 const bot = new Telegraf(BOT_TOKEN);
-const httpClient = axios.create({ timeout: 5500, maxContentLength: 20 * 1024 * 1024, maxBodyLength: 20 * 1024 * 1024 });
+const httpClient = axios.create({ timeout: 8500, maxContentLength: 20 * 1024 * 1024, maxBodyLength: 20 * 1024 * 1024 });
 const regionNamesEn = typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'region' }) : null;
 
 function isoToFlag(iso2) {
@@ -268,7 +268,7 @@ async function paceImsRateLimit(minGapMs = 60) {
   lastImsCallTs = Date.now();
 }
 
-async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 5500, panelId = 'panel1', method = 'get') {
+async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, panelId = 'panel1', method = 'get') {
   await paceImsRateLimit(60);
   const token = getPanelApiToken(panelId);
   const fullUrl = buildPanelUrl(endpointUrl, extraParams, panelId);
@@ -692,7 +692,7 @@ async function fetchActiveRanges(panelId = getActiveSyncPanelId()) {
   if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 15000) return state.cachedRanges.items;
   for (const url of getPanelRouteCandidates(pid, 'ranges')) {
     try {
-      const res = await callPanelRequest(url, {}, 4500, pid, 'get');
+      const res = await callPanelRequest(url, {}, 8000, pid, 'get');
       const list = normalizeActiveRangeList(res.data);
       if (list.length > 0) {
         state.cachedRanges = { panelId: pid, items: list, ts: Date.now() };
@@ -710,7 +710,7 @@ async function getPanel2GroupedRangesWithHits(forceRefresh = false) {
   const map = new Map();
   for (const r of rawList) {
     if (!r || typeof r !== 'object') continue;
-    const rawRange = String(r.range || r.prefix || r.code || '').trim();
+    const rawRange = String(r.range || r.prefix || r.code || r.number || '').trim();
     const rawService = String(r.service || r.app || r.name || 'WhatsApp').trim() || 'WhatsApp';
     const lowerSrv = rawService.toLowerCase();
     const cleanService = lowerSrv === 'whatsapp' ? 'WhatsApp' : lowerSrv === 'facebook' ? 'Facebook' : lowerSrv === 'telegram' ? 'Telegram' : rawService.charAt(0).toUpperCase() + rawService.slice(1).toLowerCase();
@@ -763,7 +763,7 @@ async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
   const root = getPanelBaseUrl(pid);
   if (pid === 'panel2') {
     try {
-      const res = await callPanelRequest(`${root}/balance`, {}, 4500, 'panel2', 'get');
+      const res = await callPanelRequest(`${root}/balance`, {}, 6000, 'panel2', 'get');
       const d = res?.data;
       if (d && typeof d === 'object') {
         return { panel: 'Panel 2 (NXV SMS)', status: d.success !== false ? 'connected' : 'error', balance: d.balance ?? 0, currency: d.currency || 'BDT', perOtpRate: d.perOtpRate ?? 0.55, totalOtps: d.totalOtps ?? 0, totalNumbers: d.totalNumbers ?? 0 };
@@ -773,7 +773,7 @@ async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
   }
   for (const url of [...getPanelRouteCandidates(pid, 'messages').slice(0, 2), ...getPanelRouteCandidates(pid, 'numbers').slice(0, 2)]) {
     try {
-      const res = await callPanelRequest(url, { limit: 1 }, 4000, pid, 'get');
+      const res = await callPanelRequest(url, { limit: 1 }, 5000, pid, 'get');
       if (res?.data !== undefined && res?.data !== null) return { panel: 'Panel 1 (IMS)', status: 'connected' };
     } catch (_) {}
   }
@@ -849,7 +849,7 @@ async function fetchNxvSingleNumber(service = 'Telegram', range = '', countryHin
     }
   }
   const attemptQueries = candidateRanges.length ? candidateRanges.slice(0, 4).map((rng) => ({ service: cleanSrv, range: rng })) : [{ service: cleanSrv }];
-  const results = await Promise.allSettled(attemptQueries.map((query) => callPanelRequest(`${root}/get-number`, query, 4500, 'panel2', 'get').then((res) => res?.data || {})));
+  const results = await Promise.allSettled(attemptQueries.map((query) => callPanelRequest(`${root}/get-number`, query, 6000, 'panel2', 'get').then((res) => res?.data || {})));
   for (let i = 0; i < results.length; i += 1) {
     if (results[i].status !== 'fulfilled') continue;
     const data = results[i].value || {};
@@ -883,7 +883,7 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
   await Promise.allSettled(
     getPanelRouteCandidates(pid, 'numbers').slice(0, 2).map(async (targetEndpoint) => {
       try {
-        const res = await callPanelRequest(targetEndpoint, { limit: 1000 }, 5000, pid, 'get');
+        const res = await callPanelRequest(targetEndpoint, { limit: 1000 }, 6000, pid, 'get');
         for (const rec of extractRecordsFromUniversalPayload(res?.data || {})) {
           if (isRecordMarkedUsed(rec)) continue;
           const norm = normalizePhone(extractPhoneFromRecord(rec));
@@ -1099,7 +1099,7 @@ function extractMessagesArrayFromPayload(rawData, depth = 0) {
 async function checkNxvOrderOtp(orderId) {
   if (!orderId || !isPanelConfigured('panel2')) return null;
   try {
-    const res = await callPanelRequest(`${getPanelBaseUrl('panel2')}/get-otp`, { order_id: String(orderId).trim() }, 4500, 'panel2', 'get');
+    const res = await callPanelRequest(`${getPanelBaseUrl('panel2')}/get-otp`, { order_id: String(orderId).trim() }, 5500, 'panel2', 'get');
     const data = res?.data || {};
     if (String(data.status || '').toUpperCase() === 'RECEIVED') {
       const rawOtp = data.otp || data.code || data.data?.otp || extractOtpCodeFromText(data.sms || data.message || '');
@@ -1115,7 +1115,7 @@ async function fetchPanelMessagesRows(cleanDigits, panelId = 'panel1') {
   const probeTasks = [];
   for (const endpointUrl of getPanelRouteCandidates(pid, 'messages').slice(0, 2)) {
     for (const params of [{ number: cleanDigits, limit: 50 }, { limit: 50 }]) {
-      probeTasks.push(callPanelRequest(endpointUrl, params, 4000, pid, 'get').then((res) => extractMessagesArrayFromPayload(res.data)).catch(() => []));
+      probeTasks.push(callPanelRequest(endpointUrl, params, 5000, pid, 'get').then((res) => extractMessagesArrayFromPayload(res.data)).catch(() => []));
     }
   }
   for (const r of await Promise.allSettled(probeTasks)) {
@@ -1712,7 +1712,7 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
 
   if (pid === 'panel2') {
     const groupedBuckets = await getPanel2GroupedRangesWithHits(true);
-    if (!groupedBuckets.length) return sendCleanBoard(ctx, `🔄 *SYNC PANEL 2 (NXV SMS)*\n🟩 *No active ranges/services found.*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, true);
+    if (!groupedBuckets.length) return sendCleanBoard(ctx, `🔄 *SYNC PANEL 2 (NXV SMS)*\n🟩 *No active ranges/services found. Check Panel 2 API URL/Key or Range API.*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, true);
     const rows = [[{ text: `⚡ Send All (${groupedBuckets.length})`, callback_data: `p2_push_${encodeURIComponent('__ALL__')}`, style: 'success' }]];
     const topBuckets = groupedBuckets.slice(0, 20);
     for (let i = 0; i < topBuckets.length; i += 2) {
