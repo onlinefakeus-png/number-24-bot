@@ -170,6 +170,13 @@ const deliveredOtpKeys = new Set();
 let lastImsCallTs = 0;
 let isOtpPollingRunning = false;
 
+async function safeAnswerCb(ctx, text = '', showAlert = false) {
+  if (!ctx?.callbackQuery) return;
+  try {
+    await ctx.answerCbQuery(text, showAlert ? { show_alert: true } : undefined);
+  } catch (_) {}
+}
+
 function getAllAdminIds() {
   const extra = Array.isArray(state.extraAdmins) ? state.extraAdmins.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0 && n !== MAIN_ADMIN_ID) : [];
   return [...new Set([...BASE_ADMIN_IDS, ...extra])];
@@ -261,7 +268,7 @@ async function paceImsRateLimit(minGapMs = 60) {
   lastImsCallTs = Date.now();
 }
 
-async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 8000, panelId = 'panel1', method = 'get') {
+async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 6000, panelId = 'panel1', method = 'get') {
   await paceImsRateLimit(60);
   const pid = normalizePanelId(panelId);
   const token = getPanelApiToken(pid);
@@ -701,7 +708,7 @@ async function fetchActiveRangesWithDebug(panelId = getActiveSyncPanelId()) {
   let lastErr = 'Empty response from range endpoints';
   for (const url of getPanelRouteCandidates(pid, 'ranges')) {
     try {
-      const res = await callPanelRequest(url, {}, 8000, pid, 'get');
+      const res = await callPanelRequest(url, {}, 5500, pid, 'get');
       const list = normalizeActiveRangeList(res.data);
       if (Array.isArray(list) && list.length > 0) {
         state.cachedRanges = { panelId: pid, items: list, ts: Date.now() };
@@ -1634,12 +1641,12 @@ bot.action('verify_groups', async (ctx) => {
     otpTarget ? checkSingleGroupMember(otpTarget, ctx.from.id) : Promise.resolve(true)
   ]);
   if (mainRes === false || otpRes === false) {
-    await ctx.answerCbQuery('Join both groups first!', { show_alert: true });
+    await safeAnswerCb(ctx, 'Join both groups first!', true);
     return sendJoinGateBoard(ctx, mainRes === false, otpRes === false, true);
   }
   state.verifiedUsers[String(ctx.from.id)] = true;
   await dbPut(`verifiedUsers/${ctx.from.id}`, true);
-  await ctx.answerCbQuery('Verified successfully!');
+  await safeAnswerCb(ctx, 'Verified successfully!');
   await openServiceMenu(ctx, true);
 });
 
@@ -1653,20 +1660,20 @@ bot.hears(/^🟢 GET NUMBER(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   await openServiceMenu(ctx, false);
 });
 
-bot.action(/^pick_srv_(.+)$/, async (ctx) => { await ctx.answerCbQuery(); await openCountryMenu(ctx, decodeURIComponent(ctx.match[1] || 'Telegram'), true); });
-bot.action('back_services', async (ctx) => { await ctx.answerCbQuery(); await openServiceMenu(ctx, true); });
+bot.action(/^pick_srv_(.+)$/, async (ctx) => { await safeAnswerCb(ctx); await openCountryMenu(ctx, decodeURIComponent(ctx.match[1] || 'Telegram'), true); });
+bot.action('back_services', async (ctx) => { await safeAnswerCb(ctx); await openServiceMenu(ctx, true); });
 
 bot.action(/^ask_rng_(.+)$/, async (ctx) => {
-  if (!state.rangeEnabled) return ctx.answerCbQuery('Range option is currently disabled.', { show_alert: true });
+  if (!state.rangeEnabled) return safeAnswerCb(ctx, 'Range option is currently disabled.', true);
   const service = decodeURIComponent(ctx.match[1] || 'Telegram');
   state.waitingRangeFrom.set(ctx.from.id, service);
-  await ctx.answerCbQuery();
+  await safeAnswerCb(ctx);
   await sendCleanBoard(ctx, `🟨 *CUSTOM RANGE BOARD*\n🟦 *Enter the Range for ${service} (e.g. \`249\` or \`84123\`)*`, { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'cancel_rng_input', style: 'danger' }]] }, true);
 });
 
 bot.action('cancel_rng_input', async (ctx) => {
   state.waitingRangeFrom.delete(ctx.from.id);
-  await ctx.answerCbQuery('Cancelled');
+  await safeAnswerCb(ctx, 'Cancelled');
   const sess = state.userSession.get(ctx.from.id);
   if (sess?.item) { const card = buildNumberCard(sess); return sendCleanBoard(ctx, card.text, card.reply_markup, true); }
   return openServiceMenu(ctx, true);
@@ -1695,22 +1702,22 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
   }
 }
 
-bot.action(/^get_num_(.+)__(.+?)__(.*)$/, async (ctx) => { await ctx.answerCbQuery('Getting number...'); await assignAndShowNumber(ctx, decodeURIComponent(ctx.match[1]), decodeURIComponent(ctx.match[2]), decodeURIComponent(ctx.match[3] || ''), true); });
-bot.action(/^notif_num_(.+)__(.+?)__(.*)$/, async (ctx) => { await ctx.answerCbQuery('Fetching numbers...'); await handleNotificationNumberAction(ctx, decodeURIComponent(ctx.match[1] || 'Telegram'), decodeURIComponent(ctx.match[2] || 'auto'), decodeURIComponent(ctx.match[3] || '')); });
+bot.action(/^get_num_(.+)__(.+?)__(.*)$/, async (ctx) => { await safeAnswerCb(ctx, 'Getting number...'); await assignAndShowNumber(ctx, decodeURIComponent(ctx.match[1]), decodeURIComponent(ctx.match[2]), decodeURIComponent(ctx.match[3] || ''), true); });
+bot.action(/^notif_num_(.+)__(.+?)__(.*)$/, async (ctx) => { await safeAnswerCb(ctx, 'Fetching numbers...'); await handleNotificationNumberAction(ctx, decodeURIComponent(ctx.match[1] || 'Telegram'), decodeURIComponent(ctx.match[2] || 'auto'), decodeURIComponent(ctx.match[3] || '')); });
 bot.action(/^chg_num_(.+)__(.+?)__(.*)$/, async (ctx) => {
   let cHint = decodeURIComponent(ctx.match[3] || '');
   const sess = state.userSession.get(ctx.from.id);
   if (!cHint || cHint === 'auto') cHint = sess?.item?.countryName || sess?.countryName || '';
-  await ctx.answerCbQuery('Fetching new numbers in same country...');
+  await safeAnswerCb(ctx, 'Fetching new numbers in same country...');
   await assignAndShowNumber(ctx, decodeURIComponent(ctx.match[1] || 'Telegram'), decodeURIComponent(ctx.match[2] || 'auto'), cHint, true);
 });
 
 bot.action('toggle_auto_chk', async (ctx) => {
   const sess = state.userSession.get(ctx.from.id);
-  if (!sess?.item) return ctx.answerCbQuery('No active number session.');
+  if (!sess?.item) return safeAnswerCb(ctx, 'No active number session.');
   sess.autoChecker = sess.autoChecker === false;
   state.userSession.set(ctx.from.id, sess);
-  await ctx.answerCbQuery(sess.autoChecker ? 'Auto Checker On' : 'Auto Checker Off');
+  await safeAnswerCb(ctx, sess.autoChecker ? 'Auto Checker On' : 'Auto Checker Off');
   const card = buildNumberCard(sess);
   try { await rawEditMessageText(ctx.chat.id, ctx.callbackQuery.message.message_id, card.text, card.reply_markup); } catch (_) {}
   if (sess.autoChecker) pollActiveSessionsForOtp().catch(() => {});
@@ -1718,10 +1725,10 @@ bot.action('toggle_auto_chk', async (ctx) => {
 
 bot.action('toggle_cc', async (ctx) => {
   const sess = state.userSession.get(ctx.from.id);
-  if (!sess?.item) return ctx.answerCbQuery('No active number session.');
+  if (!sess?.item) return safeAnswerCb(ctx, 'No active number session.');
   sess.stripCC = !sess.stripCC;
   state.userSession.set(ctx.from.id, sess);
-  await ctx.answerCbQuery(sess.stripCC ? 'CC Removed' : 'CC Restored');
+  await safeAnswerCb(ctx, sess.stripCC ? 'CC Removed' : 'CC Restored');
   const card = buildNumberCard(sess);
   try { await rawEditMessageText(ctx.chat.id, ctx.callbackQuery.message.message_id, card.text, card.reply_markup); } catch (_) {}
 });
@@ -1760,32 +1767,32 @@ bot.hears(/^⚙️ Panel 2(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmi
 bot.action(/^adm_open_(panel1|panel2)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.delete(ctx.from.id);
-  await ctx.answerCbQuery();
+  await safeAnswerCb(ctx);
   await openSinglePanelManagerBoard(ctx, normalizePanelId(ctx.match[1]), true);
 });
 
-bot.action('adm_set_baseurl', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'baseurl', panelId: 'panel1' }); await ctx.answerCbQuery(); await sendCleanBoard(ctx, `🌐 *SET PANEL 1 API URL*\n🟦 *Send Panel 1 Base URL*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel1', style: 'danger' }]] }, true); });
-bot.action('adm_set_apikey', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'key', panelId: 'panel1' }); await ctx.answerCbQuery(); await sendCleanBoard(ctx, `🔑 *SET PANEL 1 API KEY*\n🟦 *Send Panel 1 API Token / Key*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel1', style: 'danger' }]] }, true); });
-bot.action('adm_set_p2_url', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'p2_url', panelId: 'panel2' }); await ctx.answerCbQuery(); await sendCleanBoard(ctx, `🌐 *SET PANEL 2 API URL (NXV SMS)*\n🟦 *Send Panel 2 Base URL*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, true); });
-bot.action('adm_set_p2_key', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'p2_key', panelId: 'panel2' }); await ctx.answerCbQuery(); await sendCleanBoard(ctx, `🔑 *SET PANEL 2 API KEY*\n🟦 *Send Panel 2 API Key*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, true); });
+bot.action('adm_set_baseurl', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'baseurl', panelId: 'panel1' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🌐 *SET PANEL 1 API URL*\n🟦 *Send Panel 1 Base URL*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel1', style: 'danger' }]] }, true); });
+bot.action('adm_set_apikey', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'key', panelId: 'panel1' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🔑 *SET PANEL 1 API KEY*\n🟦 *Send Panel 1 API Token / Key*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel1', style: 'danger' }]] }, true); });
+bot.action('adm_set_p2_url', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'p2_url', panelId: 'panel2' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🌐 *SET PANEL 2 API URL (NXV SMS)*\n🟦 *Send Panel 2 Base URL*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, true); });
+bot.action('adm_set_p2_key', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'p2_key', panelId: 'panel2' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🔑 *SET PANEL 2 API KEY*\n🟦 *Send Panel 2 API Key*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, true); });
 
 bot.action(/^adm_add_number_(panel1|panel2)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   state.adminWizard.set(ctx.from.id, { step: 'add_num_service', panelId: pid });
-  await ctx.answerCbQuery();
+  await safeAnswerCb(ctx);
   await sendCleanBoard(ctx, `➕ *ADD NUMBER (${pid.toUpperCase()}) — STEP 1/3 (SERVICE)*\n🟩 *Enter service name (e.g. \`Telegram\`, \`WhatsApp\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_open_${pid}`, style: 'danger' }]] }, true);
 });
 
 bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
+  await safeAnswerCb(ctx, `Syncing ${pid.toUpperCase()}...`);
   state.activeSyncPanel = pid;
   state.cachedRanges = null;
   state.cachedPanel2Grouped = null;
   state.pendingPanelSyncByCountry = new Map();
   await dbPut('config/activeSyncPanel', pid);
-  await ctx.answerCbQuery(`Syncing ${pid.toUpperCase()}...`);
 
   if (pid === 'panel2') {
     const { debug } = await fetchActiveRangesWithDebug('panel2');
@@ -1823,32 +1830,32 @@ bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
 
 bot.action(/^p2_srv_(.+)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
-  await ctx.answerCbQuery();
+  await safeAnswerCb(ctx);
   return openPanel2ServiceCountriesMenu(ctx, decodeURIComponent(ctx.match[1] || 'WhatsApp'), true);
 });
 
 bot.action('p2_back_srv', async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
-  await ctx.answerCbQuery();
+  await safeAnswerCb(ctx);
   return openPanel2SyncServiceMenu(ctx, true);
 });
 
 bot.action(/^p2_push_srv_(.+)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
-  await ctx.answerCbQuery('Sending service to GET NUMBER...');
+  await safeAnswerCb(ctx, 'Sending service to GET NUMBER...');
   return addPanel2BucketToGetNumber(ctx, `srv:${decodeURIComponent(ctx.match[1] || '')}`);
 });
 
 bot.action(/^p2_push_(.+)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
-  await ctx.answerCbQuery('Sending to GET NUMBER...');
+  await safeAnswerCb(ctx, 'Sending to GET NUMBER...');
   return addPanel2BucketToGetNumber(ctx, decodeURIComponent(ctx.match[1] || ''));
 });
 
 bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const cKey = decodeURIComponent(ctx.match[1] || '');
-  await ctx.answerCbQuery();
+  await safeAnswerCb(ctx);
   const pid = getActiveSyncPanelId();
   const label = cKey === '__ALL__' ? 'ALL COUNTRIES' : `${state.pendingPanelSyncByCountry?.get(cKey)?.countryLabel || cKey}`;
   return sendCleanBoard(ctx, `📲 *SELECT SERVICE FOR ${label.toUpperCase()} (${pid.toUpperCase()})*\n🟦 *Choose a service below or tap Custom Service:*`, {
@@ -1860,12 +1867,12 @@ bot.action(/^adm_sync_c_(.+)$/, async (ctx) => {
   }, true);
 });
 
-bot.action(/^adm_sync_s_(.+)__(.+)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await ctx.answerCbQuery('Importing...'); return commitSyncedCountryNumbers(ctx, decodeURIComponent(ctx.match[1] || ''), decodeURIComponent(ctx.match[2] || 'Telegram')); });
+bot.action(/^adm_sync_s_(.+)__(.+)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await safeAnswerCb(ctx, 'Importing...'); return commitSyncedCountryNumbers(ctx, decodeURIComponent(ctx.match[1] || ''), decodeURIComponent(ctx.match[2] || 'Telegram')); });
 
 bot.action(/^adm_sync_custom_(.+)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const cKey = decodeURIComponent(ctx.match[1] || '');
-  await ctx.answerCbQuery();
+  await safeAnswerCb(ctx);
   state.adminWizard.set(ctx.from.id, { step: 'sync_custom_service', countryKey: cKey });
   return sendCleanBoard(ctx, `✍️ *CUSTOM SERVICE*\n🟩 *Type the service name for these new numbers*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_sync_c_${encodeURIComponent(cKey)}`.slice(0, 64), style: 'danger' }]] }, true);
 });
@@ -1876,11 +1883,11 @@ bot.action(/^adm_del_used_(panel1|panel2)$/, async (ctx) => {
   const beforeCount = (state.customNumbers || []).length;
   state.customNumbers = (state.customNumbers || []).filter((x) => !(normalizePanelId(x?.panelId || 'panel1') === pid && Boolean(x?.used)));
   await dbPut('customNumbers/list', state.customNumbers);
-  await ctx.answerCbQuery('Deleted used numbers');
+  await safeAnswerCb(ctx, 'Deleted used numbers');
   await showAdminBoardInReplyMenu(ctx, `Deleted ${beforeCount - state.customNumbers.length} used numbers from ${pid.toUpperCase()}.`);
 });
 
-bot.action(/^adm_del_menu_(panel1|panel2)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await ctx.answerCbQuery(); await openDeleteNumbersMenu(ctx, normalizePanelId(ctx.match[1]), true); });
+bot.action(/^adm_del_menu_(panel1|panel2)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await safeAnswerCb(ctx); await openDeleteNumbersMenu(ctx, normalizePanelId(ctx.match[1]), true); });
 
 bot.action(/^adm_del_srv_(panel1|panel2)__(.+)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
@@ -1895,7 +1902,7 @@ bot.action(/^adm_del_srv_(panel1|panel2)__(.+)$/, async (ctx) => {
   }
   await dbPut('customNumbers/list', state.customNumbers);
   const removedTotal = (beforeNumCount - state.customNumbers.length) + (beforeP2Count - (state.panel2SyncedRanges || []).length);
-  await ctx.answerCbQuery('Deleted service numbers');
+  await safeAnswerCb(ctx, 'Deleted service numbers');
   await showAdminBoardInReplyMenu(ctx, `Deleted ${removedTotal} ${rawSrv} items/numbers from ${pid.toUpperCase()}.`);
 });
 
@@ -1919,36 +1926,36 @@ bot.action(/^adm_del_sc_(panel1|panel2)__(.+)__(.+)$/, async (ctx) => {
   }
   await dbPut('customNumbers/list', state.customNumbers);
   const removedTotal = (beforeNumCount - state.customNumbers.length) + (beforeP2Count - (state.panel2SyncedRanges || []).length);
-  await ctx.answerCbQuery('Deleted country numbers');
+  await safeAnswerCb(ctx, 'Deleted country numbers');
   await showAdminBoardInReplyMenu(ctx, `Deleted ${removedTotal} ${rawSrv} (${rawCountryKey.toUpperCase()}) items/numbers from ${pid.toUpperCase()}.`);
 });
 
 bot.action('own_add_id', async (ctx) => {
-  if (!isMainOwner(ctx.from.id)) return ctx.answerCbQuery('Only Main Owner can add new owners.', { show_alert: true });
+  if (!isMainOwner(ctx.from.id)) return safeAnswerCb(ctx, 'Only Main Owner can add new owners.', true);
   state.adminWizard.set(ctx.from.id, { step: 'add_owner_id' });
-  await ctx.answerCbQuery();
+  await safeAnswerCb(ctx);
   await sendCleanBoard(ctx, `➕ *ADD NEW OWNER ID*\n🟦 *Send Telegram User ID of the new owner*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'own_back_menu', style: 'danger' }]] }, true);
 });
 
 bot.action('own_set_tag', async (ctx) => {
-  if (!isMainOwner(ctx.from.id)) return ctx.answerCbQuery('Only Main Owner can edit owner contact.', { show_alert: true });
+  if (!isMainOwner(ctx.from.id)) return safeAnswerCb(ctx, 'Only Main Owner can edit owner contact.', true);
   state.adminWizard.set(ctx.from.id, { step: 'owner' });
-  await ctx.answerCbQuery();
+  await safeAnswerCb(ctx);
   await sendCleanBoard(ctx, `✏️ *SET OWNER CONTACT*\n🟦 *Send new Owner username (@username)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'own_back_menu', style: 'danger' }]] }, true);
 });
 
 bot.action(/^own_del_id_(\d+)$/, async (ctx) => {
-  if (!isMainOwner(ctx.from.id)) return ctx.answerCbQuery('Only Main Owner can delete owners.', { show_alert: true });
+  if (!isMainOwner(ctx.from.id)) return safeAnswerCb(ctx, 'Only Main Owner can delete owners.', true);
   const targetId = Number(ctx.match[1]);
-  if (targetId === MAIN_ADMIN_ID) return ctx.answerCbQuery('Main Owner cannot be deleted.', { show_alert: true });
+  if (targetId === MAIN_ADMIN_ID) return safeAnswerCb(ctx, 'Main Owner cannot be deleted.', true);
   state.extraAdmins = (state.extraAdmins || []).filter((id) => Number(id) !== targetId);
   await dbPut('config/extraAdmins', state.extraAdmins);
-  await ctx.answerCbQuery(`Removed owner ${targetId}`);
+  await safeAnswerCb(ctx, `Removed owner ${targetId}`);
   await openOwnerManagerBoard(ctx, true);
 });
 
-bot.action('own_back_menu', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.delete(ctx.from.id); await ctx.answerCbQuery(); await openOwnerManagerBoard(ctx, true); });
-bot.action('adm_back_board', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.delete(ctx.from.id); await ctx.answerCbQuery(); await showAdminBoardInReplyMenu(ctx); });
+bot.action('own_back_menu', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.delete(ctx.from.id); await safeAnswerCb(ctx); await openOwnerManagerBoard(ctx, true); });
+bot.action('adm_back_board', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.delete(ctx.from.id); await safeAnswerCb(ctx); await showAdminBoardInReplyMenu(ctx); });
 
 bot.hears(/^⬅️ Main Menu(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
