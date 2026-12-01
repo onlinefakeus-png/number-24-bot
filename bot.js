@@ -7,6 +7,7 @@ const RAW_FIREBASE_URL = String(process.env.FIREBASE_DB_URL || '').trim().replac
 const FIREBASE_DB_URL = /^https?:\/\/.+/i.test(RAW_FIREBASE_URL) ? RAW_FIREBASE_URL : '';
 const PORT = process.env.PORT || 10000;
 const SELF_URL = process.env.RENDER_EXTERNAL_URL || '';
+const MINIAPP_URL = String(process.env.MINIAPP_URL || process.env.WEBAPP_URL || SELF_URL || '').trim().replace(/\/+$/, '');
 
 const MAIN_ADMIN_ID = 8771921458;
 const BASE_ADMIN_IDS = [MAIN_ADMIN_ID];
@@ -163,8 +164,90 @@ const state = {
   pendingPanelSyncByCountry: new Map(),
   cachedRanges: null,
   cachedPanel2Grouped: null,
-  cachedNumbers: null
+  cachedNumbers: null,
+  miniappUrl: MINIAPP_URL
 };
+
+function getResolvedMiniAppUrl() {
+  const fromState = String(state.miniappUrl || '').trim().replace(/\/+$/, '');
+  if (/^https:\/\//i.test(fromState)) return `${fromState}/miniapp`;
+  const fromEnv = String(process.env.MINIAPP_URL || process.env.WEBAPP_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+  if (/^https:\/\//i.test(fromEnv)) return `${fromEnv}/miniapp`;
+  return '';
+}
+
+function buildLeaderboardSnapshot(userId = '') {
+  const uidStr = String(userId || '').trim();
+  const countMap = new Map();
+  for (const h of state.numberHistory || []) {
+    const u = String(h?.uid || '').trim();
+    if (!u) continue;
+    countMap.set(u, (countMap.get(u) || 0) + 1);
+  }
+  const allUids = new Set([
+    ...(state.users || []).map((x) => String(x).trim()).filter(Boolean),
+    ...Object.keys(state.balances || {}),
+    ...countMap.keys()
+  ]);
+  const rows = [...allUids].map((u) => {
+    const bal = state.rewardEnabled ? Number(Number(state.balances?.[u] || 0).toFixed(2)) : 0;
+    const nums = countMap.get(u) || 0;
+    const score = Number((bal + nums * 0.1).toFixed(2));
+    return {
+      uid: u,
+      maskedId: u.length > 4 ? `${u.slice(0, 2)}***${u.slice(-2)}` : u,
+      isYou: uidStr && u === uidStr,
+      balance: bal,
+      numbersCount: nums,
+      score
+    };
+  });
+  rows.sort((a, b) => b.score - a.score || b.balance - a.balance || b.numbersCount - a.numbersCount);
+  const ranked = rows.map((r, idx) => ({ ...r, rank: idx + 1 }));
+  const me = ranked.find((r) => r.uid === uidStr) || {
+    uid: uidStr,
+    maskedId: uidStr ? (uidStr.length > 4 ? `${uidStr.slice(0, 2)}***${uidStr.slice(-2)}` : uidStr) : 'Guest',
+    isYou: true,
+    rank: '-',
+    balance: state.rewardEnabled ? Number(Number(state.balances?.[uidStr] || 0).toFixed(2)) : 0,
+    numbersCount: countMap.get(uidStr) || 0,
+    score: 0
+  };
+  return {
+    totalUsers: ranked.length,
+    totalOtps: Number(state.otpStats?.total || 0),
+    rewardEnabled: Boolean(state.rewardEnabled),
+    otpReward: Number(state.otpReward || 0),
+    me,
+    top: ranked.slice(0, 25)
+  };
+}
+
+async function openLeaderboardBoard(ctx, preferEdit = false) {
+  await registerUser(ctx.from.id);
+  const snap = buildLeaderboardSnapshot(ctx.from.id);
+  const topLines = snap.top.slice(0, 10).map((u, i) => {
+    const medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}.`;
+    const tag = u.isYou ? ' *(You)*' : '';
+    return `${medal} \`${u.maskedId}\`${tag} — 💰 *${u.balance}* | 📞 *${u.numbersCount}*`;
+  });
+  const appUrl = getResolvedMiniAppUrl();
+  const inlineRows = [];
+  if (appUrl && /^https:\/\//i.test(appUrl)) {
+    inlineRows.push([{ text: '🚀 Open Leaderboard Mini App', web_app: { url: appUrl }, style: 'success' }]);
+  }
+  inlineRows.push([
+    { text: '🟣 Wallet', callback_data: 'open_wallet_cb', style: 'primary' },
+    { text: '🟢 Get Number', callback_data: 'back_services', style: 'success' }
+  ]);
+  const text =
+    `🏆 *LEADERBOARD BOARD*\n` +
+    `🟩 *Your Rank:* *#${snap.me.rank}* | 💰 *${snap.me.balance}* | 📞 *${snap.me.numbersCount}*\n` +
+    `🟦 *Total Users:* *${snap.totalUsers}* | *Total OTPs:* *${snap.totalOtps}*\n\n` +
+    (topLines.length ? topLines.join('\n') : '_No rankings yet_') +
+    (!appUrl ? `\n\n💡 _Set \`MINIAPP_URL\` or \`RENDER_EXTERNAL_URL\` (HTTPS) to launch the Mini App button._` : '');
+  return sendCleanBoard(ctx, text, { inline_keyboard: inlineRows }, preferEdit);
+}
 
 const deliveredOtpKeys = new Set();
 let lastImsCallTs = 0;
@@ -615,8 +698,9 @@ async function rawDeleteMessage(chatId, messageId) {
 function getMainKeyboard(isAdmin) {
   const rows = [
     [{ text: '🟢 GET NUMBER ⋮⋮⋮⋮', style: 'danger' }],
-    [{ text: '🟣 WALLET ⋮⋮⋮⋮', style: 'success' }, { text: '🔵 TRAFFIC ⋮⋮⋮⋮', style: 'primary' }],
-    [{ text: '🩷 SUPPORT ⋮⋮⋮⋮', style: 'primary' }, { text: '🟡 NUMBER FILE ⋮⋮⋮⋮', style: 'danger' }]
+    [{ text: '🏆 LEADERBOARD ⋮⋮⋮⋮', style: 'success' }, { text: '🟣 WALLET ⋮⋮⋮⋮', style: 'success' }],
+    [{ text: '🔵 TRAFFIC ⋮⋮⋮⋮', style: 'primary' }, { text: '🟡 NUMBER FILE ⋮⋮⋮⋮', style: 'danger' }],
+    [{ text: '🩷 SUPPORT ⋮⋮⋮⋮', style: 'primary' }]
   ];
   if (isAdmin) rows.push([{ text: '💠 ADMIN PANEL ⋮⋮⋮⋮', style: 'primary' }]);
   return { keyboard: rows, resize_keyboard: true, is_persistent: true };
@@ -1927,6 +2011,30 @@ bot.action('toggle_cc', async (ctx) => {
   try { await rawEditMessageText(ctx.chat.id, ctx.callbackQuery.message.message_id, card.text, card.reply_markup); } catch (_) {}
 });
 
+bot.command('leaderboard', async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
+  await openLeaderboardBoard(ctx, false);
+});
+
+bot.hears(/^🏆 LEADERBOARD(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
+  await openLeaderboardBoard(ctx, false);
+});
+
+bot.action('open_wallet_cb', async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
+  await registerUser(ctx.from.id);
+  await safeAnswerCb(ctx);
+  const bal = state.rewardEnabled ? Number(state.balances[String(ctx.from.id)] || 0) : 0;
+  await sendCleanBoard(ctx, `🟪 *WALLET BOARD*\n🟦 *ID:* \`${ctx.from.id}\`\n🟩 *Balance:* *${bal}*\n🟨 *Min Withdraw:* *${state.minWithdraw}*`, { inline_keyboard: [[{ text: '🏆 Leaderboard', callback_data: 'open_lb_cb', style: 'primary' }, { text: '🟢 Get Number', callback_data: 'back_services', style: 'success' }]] }, true);
+});
+
+bot.action('open_lb_cb', async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
+  await safeAnswerCb(ctx);
+  await openLeaderboardBoard(ctx, true);
+});
+
 bot.hears(/^🟣 WALLET(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
   await registerUser(ctx.from.id);
@@ -2413,7 +2521,23 @@ bot.on('text', async (ctx) => {
   }
 });
 
-http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('Bot is running'); }).listen(PORT, () => console.log(`HTTP server listening on port ${PORT}`));
+const LEADERBOARD_MINIAPP_HTML = `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>Leaderboard</title><script src="https://telegram.org/js/telegram-web-app.js"></script><style>body{background:#0b1120;color:#f8fafc;font-family:sans-serif;padding:14px}.card{background:#131c31;border-radius:12px;padding:12px;margin-bottom:10px}.row{display:flex;justify-content:space-between;background:#131c31;padding:10px 12px;border-radius:10px;margin-bottom:8px}</style></head><body><h3>TOP LEADERBOARD</h3><div class="card" id="me">Loading...</div><div id="list"></div><script>const tg=window.Telegram?.WebApp;if(tg){tg.ready();tg.expand()}const u=tg?.initDataUnsafe?.user||{id:'',first_name:'User'};fetch('/api/leaderboard'+(u.id?'?userId='+encodeURIComponent(u.id):'')).then(r=>r.json()).then(d=>{document.getElementById('me').innerHTML='<b>'+(u.first_name||'User')+'</b> | Rank #'+(d.me?.rank||'-')+' | Bal: '+(d.me?.balance||0)+' | Nos: '+(d.me?.numbersCount||0);document.getElementById('list').innerHTML=(d.top||[]).map((x,i)=>'<div class="row"><span>#'+(i+1)+' '+x.maskedId+(x.isYou?' (You)':'')+'</span><span>'+x.balance+' | '+x.numbersCount+' Nos</span></div>').join('')}).catch(()=>{document.getElementById('me').textContent='Failed to load'})</script></body></html>`;
+
+http.createServer((req, res) => {
+  const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+  if (reqUrl.pathname === '/api/leaderboard') {
+    const uid = reqUrl.searchParams.get('userId') || '';
+    const payload = buildLeaderboardSnapshot(uid);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+    return res.end(JSON.stringify(payload));
+  }
+  if (reqUrl.pathname === '/miniapp' || reqUrl.pathname === '/leaderboard') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    return res.end(LEADERBOARD_MINIAPP_HTML);
+  }
+  res.writeHead(200, { 'Content-Type': 'text/plain' });
+  res.end('Bot is running');
+}).listen(PORT, () => console.log(`HTTP server listening on port ${PORT}`));
 if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4 * 60 * 1000);
 
 (async () => {
@@ -2466,7 +2590,7 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
       }
     }
   }
-  try { await bot.telegram.setMyCommands([{ command: 'start', description: 'Open main menu' }, { command: 'getnumber', description: 'Get new numbers' }]); } catch (_) {}
+  try { await bot.telegram.setMyCommands([{ command: 'start', description: 'Open main menu' }, { command: 'getnumber', description: 'Get new numbers' }, { command: 'leaderboard', description: 'Open leaderboard & Mini App' }]); } catch (_) {}
   await bot.launch();
   console.log('English Dual-Panel Unlimited Bot running...');
   if (state.userSession.size > 0) pollActiveSessionsForOtp().catch(() => {});
