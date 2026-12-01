@@ -146,13 +146,24 @@ const state = {
   otpGroupId: process.env.OTP_GROUP_ID || '',
   rangeGroupLink: process.env.RANGE_GROUP_LINK || 'https://t.me/nhbdofficial',
   rangeGroupId: process.env.RANGE_GROUP_ID || '',
+  withdrawGroupLink: process.env.WITHDRAW_GROUP_LINK || 'https://t.me/nhbdofficial',
+  withdrawGroupId: process.env.WITHDRAW_GROUP_ID || '',
   leaderboardWebAppUrl: ENV_LEADERBOARD_URL,
   ownerContact: '@noobxvau',
   extraAdmins: [],
   userProfiles: {},
   verifiedUsers: {},
   otpReward: 0.55,
+  referReward: 0.2,
   minWithdraw: 50,
+  menuLabels: {
+    getNumber: '🟢 GET NUMBER ⋮⋮⋮⋮',
+    leaderboard: '🏆 LEADERBOARD',
+    wallet: '🟣 WALLET ⋮⋮⋮⋮',
+    traffic: '🔵 TRAFFIC ⋮⋮⋮⋮',
+    numberFile: '🟡 NUMBER FILE ⋮⋮⋮⋮',
+    support: '🩷 SUPPORT ⋮⋮⋮⋮'
+  },
   fakeOtpConfig: {
     service: 'Facebook',
     prefix: '237',
@@ -914,16 +925,18 @@ async function rawDeleteMessage(chatId, messageId) {
 }
 
 function getMainKeyboard(isAdmin) {
+  const labels = state.menuLabels || {};
   const webAppUrl = getLeaderboardMiniAppUrl();
+  const lbText = labels.leaderboard || '🏆 LEADERBOARD';
   const lbBtn = /^https:\/\//i.test(webAppUrl)
-    ? { text: '🏆 LEADERBOARD', web_app: { url: webAppUrl } }
-    : { text: '🏆 LEADERBOARD ⋮⋮⋮⋮', style: 'success' };
+    ? { text: lbText, web_app: { url: webAppUrl } }
+    : { text: `${lbText} ⋮⋮⋮⋮`, style: 'success' };
 
   const rows = [
-    [{ text: '🟢 GET NUMBER ⋮⋮⋮⋮', style: 'danger' }],
-    [lbBtn, { text: '🟣 WALLET ⋮⋮⋮⋮', style: 'success' }],
-    [{ text: '🔵 TRAFFIC ⋮⋮⋮⋮', style: 'primary' }, { text: '🟡 NUMBER FILE ⋮⋮⋮⋮', style: 'danger' }],
-    [{ text: '🩷 SUPPORT ⋮⋮⋮⋮', style: 'primary' }]
+    [{ text: labels.getNumber || '🟢 GET NUMBER ⋮⋮⋮⋮', style: 'danger' }],
+    [lbBtn, { text: labels.wallet || '🟣 WALLET ⋮⋮⋮⋮', style: 'success' }],
+    [{ text: labels.traffic || '🔵 TRAFFIC ⋮⋮⋮⋮', style: 'primary' }, { text: labels.numberFile || '🟡 NUMBER FILE ⋮⋮⋮⋮', style: 'danger' }],
+    [{ text: labels.support || '🩷 SUPPORT ⋮⋮⋮⋮', style: 'primary' }]
   ];
   if (isAdmin) rows.push([{ text: '💠 ADMIN PANEL ⋮⋮⋮⋮', style: 'primary' }]);
   return { keyboard: rows, resize_keyboard: true, is_persistent: true };
@@ -932,14 +945,17 @@ function getMainKeyboard(isAdmin) {
 function getAdminPanelAsMainKeyboard() {
   return {
     keyboard: [
+      [{ text: '🏆 Admin Leaderboard ⋮⋮⋮⋮', style: 'success' }, { text: '🧹 Unused Nos ⋮⋮⋮⋮', style: 'danger' }],
       [{ text: state.apiEnabled ? '🟢 API: ON ⋮⋮⋮⋮' : '🔴 API: OFF ⋮⋮⋮⋮', style: state.apiEnabled ? 'success' : 'danger' }, { text: state.rangeEnabled ? '🔢 Range: ON ⋮⋮⋮⋮' : '🔢 Range: OFF ⋮⋮⋮⋮', style: state.rangeEnabled ? 'success' : 'danger' }],
       [{ text: state.rewardEnabled ? '💰 Reward: ON ⋮⋮⋮⋮' : '⚪ Zero Mode ⋮⋮⋮⋮', style: state.rewardEnabled ? 'success' : 'primary' }, { text: state.newNumberNotify ? '🔔 Alert: ON ⋮⋮⋮⋮' : '🔕 Alert: OFF ⋮⋮⋮⋮', style: state.newNumberNotify ? 'success' : 'danger' }],
       [{ text: state.tableOtpMode ? '📊 OTP: Table ⋮⋮⋮⋮' : '📄 OTP: Normal ⋮⋮⋮⋮', style: 'primary' }, { text: state.joinCheckEnabled ? '🔒 Gate: ON ⋮⋮⋮⋮' : '🔓 Gate: OFF ⋮⋮⋮⋮', style: state.joinCheckEnabled ? 'success' : 'danger' }],
       [{ text: '⚙️ Panel 1 ⋮⋮⋮⋮', style: 'success' }, { text: '⚙️ Panel 2 ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '👥 Users ⋮⋮⋮⋮', style: 'success' }, { text: '📣 Broadcast ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '📢 Main Group ⋮⋮⋮⋮', style: 'primary' }, { text: '📩 OTP Group ⋮⋮⋮⋮', style: 'primary' }],
-      [{ text: '📡 Range Group ⋮⋮⋮⋮', style: 'primary' }, { text: '🏆 WebApp URL ⋮⋮⋮⋮', style: 'success' }],
-      [{ text: '🎲 Fake OTP ⋮⋮⋮⋮', style: 'success' }, { text: '🧪 Test SMS ⋮⋮⋮⋮', style: 'primary' }],
+      [{ text: '📡 Range Group ⋮⋮⋮⋮', style: 'primary' }, { text: '🏦 Withdraw Grp ⋮⋮⋮⋮', style: 'primary' }],
+      [{ text: '🏆 WebApp URL ⋮⋮⋮⋮', style: 'success' }, { text: '🎨 Menu Design ⋮⋮⋮⋮', style: 'primary' }],
+      [{ text: '🎲 Fake OTP ⋮⋮⋮⋮', style: 'success' }, { text: '⚙️ Fake Config ⋮⋮⋮⋮', style: 'primary' }],
+      [{ text: '💸 Reward/Min ⋮⋮⋮⋮', style: 'success' }, { text: '🧪 Test SMS ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '📊 Stats ⋮⋮⋮⋮', style: 'primary' }, { text: '🧪 Balance API ⋮⋮⋮⋮', style: 'success' }],
       [{ text: '📡 Range API ⋮⋮⋮⋮', style: 'success' }, { text: '📊 Num Status ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '🔗 Endpoints ⋮⋮⋮⋮', style: 'primary' }, { text: '👤 Owner ⋮⋮⋮⋮', style: 'primary' }],
@@ -1571,15 +1587,15 @@ async function fetchLiveFallbackEntriesFromPanels(service = 'Telegram', range = 
 
 async function requestGetNumberFromIms(service = 'Telegram', range = '', countryHint = '') {
   const cleanService = String(service || 'Telegram').trim() || 'Telegram';
+  const liveHits = await fetchLiveFallbackEntriesFromPanels(cleanService, range, countryHint, 1);
+  if (liveHits.length > 0) {
+    const payload = buildSessionPayloadFromEntries(liveHits, cleanService);
+    if (payload) return payload;
+  }
   const hits = pickMultipleCustomNumbersFromPool(cleanService, range, countryHint, 1);
   if (hits.length > 0) {
     await dbPut('customNumbers/list', state.customNumbers);
     const payload = buildSessionPayloadFromEntries(hits, cleanService);
-    if (payload) return payload;
-  }
-  const liveHits = await fetchLiveFallbackEntriesFromPanels(cleanService, range, countryHint, 1);
-  if (liveHits.length > 0) {
-    const payload = buildSessionPayloadFromEntries(liveHits, cleanService);
     if (payload) return payload;
   }
   return { error: 'No active numbers returned from panel/pool right now.' };
@@ -1729,28 +1745,66 @@ async function deliverOtpToUserAndGroup(uid, item, rawOtp, options = {}) {
   const digits = String(item.phone || '').replace(/[^\d]/g, '');
   const maskedPhone = maskPhoneForPublicChannel(digits);
   const serviceName = item.service || 'WhatsApp';
+
   if (sendToUser && uid) {
     try {
-      await rawSendMessage(uid, `${item.flag} *${serviceName}*\n📞 \`+${digits}\`\n🔐 \`${formattedOtp}\``, {
-        inline_keyboard: [[{ text: `📋 ${formattedOtp}`, type: 'copy_text', copy_text: { text: formattedOtp }, style: 'success' }]]
-      });
+      await rawSendMessage(
+        uid,
+        `✅ *OTP RECEIVED!*\n` +
+          `━━━━━━━━━━━━━━━━━━━━\n` +
+          `• *Service:* ${item.flag} *${serviceName}*\n` +
+          `• *Number:* \`+${digits}\`\n` +
+          `• *OTP Code:* \`${formattedOtp}\`\n` +
+          `━━━━━━━━━━━━━━━━━━━━`,
+        {
+          inline_keyboard: [
+            [{ text: `📋 Copy OTP: ${formattedOtp}`, type: 'copy_text', copy_text: { text: formattedOtp }, style: 'success' }]
+          ]
+        }
+      );
     } catch (_) {}
   }
+
   const otpGroupTarget = String(state.otpGroupId || '').trim() || extractUsernameFromLink(state.otpGroupLink);
   if (!otpGroupTarget) {
     return { ok: false, reason: 'OTP Group/Channel ID or Username is not set.' };
   }
+
   const shortTag = getServiceShortTag(serviceName);
   const prefix = digits.slice(0, 4) || 'N/A';
   const rngCode = item.range && item.range !== 'auto' ? String(item.range) : digits.slice(0, 6);
+
   const groupText = state.tableOtpMode
-    ? `╔════════════════════╗\n║   ⚡ *LIVE OTP TABLE*   ║\n╠════════════════════╣\n║ 🌍 *Country:* ${item.flag} ${item.countryName} (\`#${item.countryIso}\`)\n║ 📱 *Service:* ${serviceName} (\`${shortTag}\`)\n║ 📞 *Number:* \`${maskedPhone}\`\n║ 🔢 *Range:* \`#${rngCode}\`\n║ 🔐 *OTP Code:* \`${formattedOtp}\`\n╚════════════════════╝`
-    : `🟩 *LIVE OTP BOARD*\n🟦 *${item.flag} ${item.countryName}* 🟢 *${shortTag}*\n🟪 \`#${item.countryIso}\` *${maskedPhone}*\n🟨 *Prefix:* \`${prefix}\` | *Range:* \`#${rngCode}\`\n🔐 *OTP:* \`${formattedOtp}\``;
-  const grpButtons = [[{ text: `📋 ${formattedOtp}`, type: 'copy_text', copy_text: { text: formattedOtp }, style: 'success' }]];
+    ? `╔════════════════════════╗\n` +
+      `║     ⚡ *LIVE OTP TABLE*     ║\n` +
+      `╠════════════════════════╣\n` +
+      `║ 🌍 *Country:* ${item.flag} ${item.countryName} (\`#${item.countryIso}\`)\n` +
+      `║ 📱 *Service:* ${serviceName} (\`${shortTag}\`)\n` +
+      `║ 📞 *Number:*  \`${maskedPhone}\`\n` +
+      `║ 🔢 *Range:*   \`#${rngCode}\` (\`${prefix}\`)\n` +
+      `║ 🔐 *OTP Code:* \`${formattedOtp}\`\n` +
+      `╚════════════════════════╝`
+    : `📩 *NEW OTP RECEIVED*\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `• *Country:* ${item.flag} *${item.countryName}* (\`#${item.countryIso}\`)\n` +
+      `• *Service:* *${serviceName}* (\`${shortTag}\`)\n` +
+      `• *Number:* \`${maskedPhone}\`\n` +
+      `• *Range:* \`#${rngCode}\` | *Prefix:* \`${prefix}\`\n` +
+      `• *OTP:* \`${formattedOtp}\`\n` +
+      `━━━━━━━━━━━━━━━━━━━━`;
+
+  const grpButtons = [
+    [{ text: `📋 ${formattedOtp}`, type: 'copy_text', copy_text: { text: formattedOtp }, style: 'success' }]
+  ];
   const linkRow = [];
-  if (state.mainGroupLink && /^https?:\/\//i.test(state.mainGroupLink)) linkRow.push({ text: '📢 Channel', url: state.mainGroupLink, style: 'primary' });
-  if (bot.botInfo?.username) linkRow.push({ text: '🤖 Bot Link', url: `https://t.me/${bot.botInfo.username}`, style: 'success' });
+  if (state.mainGroupLink && /^https?:\/\//i.test(state.mainGroupLink)) {
+    linkRow.push({ text: '📢 Channel', url: state.mainGroupLink, style: 'primary' });
+  }
+  if (bot.botInfo?.username) {
+    linkRow.push({ text: '🤖 Get Number', url: `https://t.me/${bot.botInfo.username}`, style: 'success' });
+  }
   if (linkRow.length) grpButtons.push(linkRow);
+
   try {
     await rawSendMessage(otpGroupTarget, groupText, { inline_keyboard: grpButtons });
     return { ok: true, target: otpGroupTarget };
@@ -1771,24 +1825,63 @@ function formatDisplayedPhoneNumber(rawPhone, dial, stripCC) {
 }
 
 function buildNumberCard(sess) {
-  const items = (Array.isArray(sess.items) && sess.items.length ? sess.items : [sess.item]).filter((entry) => entry && normalizePhone(entry.phone, entry.countryName || entry.countryLabel));
+  const items = (Array.isArray(sess.items) && sess.items.length ? sess.items : [sess.item]).filter(
+    (entry) => entry && normalizePhone(entry.phone, entry.countryName || entry.countryLabel)
+  );
   const primary = items[0];
   const serviceName = primary.service || 'WhatsApp';
   const currentCountry = primary.countryName || sess.countryName || 'auto';
-  const receivedOtps = items.map((entry, idx) => entry.otp ? `✅ *#${idx + 1} (\`${formatDisplayedPhoneNumber(entry.phone, entry.dial, sess.stripCC)}\`):* \`${formatDashedOtp(entry.otp)}\`` : null).filter(Boolean);
-  const text = `${primary.flag} 💬 *${serviceName} (${primary.countryIso}) Number Assigned:*\n${receivedOtps.length ? receivedOtps.join('\n') : '⏳ *Waiting for OTP....* 🔥'}`;
+  const receivedOtps = items
+    .map((entry, idx) =>
+      entry.otp
+        ? `✅ *#${idx + 1} (\`${formatDisplayedPhoneNumber(entry.phone, entry.dial, sess.stripCC)}\`):* \`${formatDashedOtp(entry.otp)}\``
+        : null
+    )
+    .filter(Boolean);
+
+  const text =
+    `${primary.flag} *${serviceName} (${primary.countryIso}) — Number Assigned*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `• *Country:* ${primary.flag} *${primary.countryName}*\n` +
+    `• *Service:* *${serviceName}*\n` +
+    `• *Status:* ${receivedOtps.length ? '🟢 *OTP Received*' : '⏳ *Waiting for OTP...*'}\n` +
+    (receivedOtps.length ? `\n${receivedOtps.join('\n')}` : '');
+
   const rows = items.map((entry) => {
     const shown = formatDisplayedPhoneNumber(entry.phone, entry.dial, sess.stripCC);
     return [{ text: `${entry.flag} 📋 ${shown}`, type: 'copy_text', copy_text: { text: shown }, style: 'success' }];
   });
+
   rows.push([
-    { text: sess.autoChecker !== false ? '🟢 Auto Checker On' : '⏸️ Auto Checker Off', callback_data: 'toggle_auto_chk', style: sess.autoChecker !== false ? 'success' : 'primary' },
-    { text: sess.stripCC ? '🟢 Restore CC' : '❌ Remove CC', callback_data: 'toggle_cc', style: 'danger' }
+    {
+      text: sess.autoChecker !== false ? '🟢 Auto Checker: ON' : '⏸️ Auto Checker: OFF',
+      callback_data: 'toggle_auto_chk',
+      style: sess.autoChecker !== false ? 'success' : 'primary'
+    },
+    {
+      text: sess.stripCC ? '🟢 Restore CC' : '✂️ Remove CC',
+      callback_data: 'toggle_cc',
+      style: 'danger'
+    }
   ]);
-  rows.push([{ text: '🔄 Change Number', callback_data: `chg_num_${encodeURIComponent(serviceName)}__auto__${encodeURIComponent(currentCountry)}`.slice(0, 64), style: 'danger' }]);
-  rows.push([{ text: '🔢 Set Range', callback_data: `ask_rng_${encodeURIComponent(serviceName)}`.slice(0, 64), style: 'primary' }]);
-  rows.push([{ text: '🌐 Change Country', callback_data: `pick_srv_${encodeURIComponent(serviceName)}`.slice(0, 64), style: 'primary' }]);
-  if (state.otpGroupLink && /^https?:\/\//i.test(state.otpGroupLink)) rows.push([{ text: '📩 Otp Group', url: state.otpGroupLink }]);
+
+  rows.push([
+    {
+      text: '🔄 Change Number',
+      callback_data: `chg_num_${encodeURIComponent(serviceName)}__auto__${encodeURIComponent(currentCountry)}`.slice(0, 64),
+      style: 'danger'
+    }
+  ]);
+
+  rows.push([
+    { text: '🔢 Set Range', callback_data: `ask_rng_${encodeURIComponent(serviceName)}`.slice(0, 64), style: 'primary' },
+    { text: '🌐 Change Country', callback_data: `pick_srv_${encodeURIComponent(serviceName)}`.slice(0, 64), style: 'primary' }
+  ]);
+
+  if (state.otpGroupLink && /^https?:\/\//i.test(state.otpGroupLink)) {
+    rows.push([{ text: '📩 OTP Group', url: state.otpGroupLink }]);
+  }
+
   return { text, reply_markup: { inline_keyboard: rows } };
 }
 
@@ -1800,8 +1893,11 @@ async function openServiceMenu(ctx, preferEdit = false) {
   for (const p2 of state.panel2SyncedRanges || []) {
     if (p2?.service) activeServices.add(String(p2.service).trim());
   }
+  if (!activeServices.size && (isPanelConfigured('panel2') || isPanelConfigured('panel1'))) {
+    ['WhatsApp', 'Telegram', 'Facebook', 'Instagram'].forEach((s) => activeServices.add(s));
+  }
   if (!activeServices.size) {
-    return sendCleanBoard(ctx, `📲 *Select a Service*\n🟧 *No services added yet. Sync & send from Panel 2 or add numbers first.*`, null, preferEdit);
+    return sendCleanBoard(ctx, `📲 *Select a Service*\n🟧 *No services added yet. Set API URL & Key or add numbers first.*`, null, preferEdit);
   }
   const serviceList = [...activeServices];
   const rows = [];
@@ -1850,12 +1946,12 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
   return sendCleanBoard(ctx, `🌍 *${cleanService} — Select Country*`, { inline_keyboard: rows }, preferEdit);
 }
 
-async function openLeaderboardBoard(ctx, preferEdit = false) {
+async function openLeaderboardBoard(ctx, preferEdit = false, fromAdminPanel = false) {
   await registerUser(ctx.from.id, ctx.from);
-  const topRows = getLeaderboardRows(10);
+  const topRows = getLeaderboardRows(12);
   const appUrl = getLeaderboardMiniAppUrl();
   const lines = [
-    `🏆 *TOP OTP LEADERBOARD*`,
+    fromAdminPanel ? `🏆 *ADMIN LEADERBOARD (OTP & STATS)*` : `🏆 *TOP OTP LEADERBOARD*`,
     `🟩 *Total OTPs:* *${Number(state.otpStats.total || 0)}*`,
     `━━━━━━━━━━━━━━━━━━━━`
   ];
@@ -1864,15 +1960,96 @@ async function openLeaderboardBoard(ctx, preferEdit = false) {
   } else {
     topRows.forEach((r) => {
       const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : `*#${r.rank}*`;
-      lines.push(`${medal} *${r.name}* (\`${r.shortUid}\`) — *${r.otps} OTP* | *৳${r.balance.toFixed(2)}*`);
+      lines.push(`${medal} *${r.name}* (\`${r.shortUid}\`) — *${r.otps} OTP* | *${r.numbers} Nos* | *৳${r.balance.toFixed(2)}*`);
     });
   }
   const inlineRows = [];
   if (/^https:\/\//i.test(appUrl)) {
     inlineRows.push([{ text: '🏆 Open Mini App Leaderboard', web_app: { url: appUrl } }]);
   }
-  inlineRows.push([{ text: '🟢 Get Number', callback_data: 'back_services', style: 'success' }]);
+  inlineRows.push([
+    fromAdminPanel
+      ? { text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'danger' }
+      : { text: '🟢 Get Number', callback_data: 'back_services', style: 'success' }
+  ]);
   return sendCleanBoard(ctx, lines.join('\n'), { inline_keyboard: inlineRows }, preferEdit);
+}
+
+async function openUnusedNumbersBoard(ctx, preferEdit = false) {
+  const unused = (state.customNumbers || []).filter((x) => !x?.used);
+  const lines = [
+    `🧹 *UNUSED NUMBERS POOL (${unused.length})*`,
+    `━━━━━━━━━━━━━━━━━━━━`
+  ];
+  if (!unused.length) {
+    lines.push(`_No unused numbers in pool right now._`);
+  } else {
+    unused.slice(0, 15).forEach((item, idx) => {
+      lines.push(`${idx + 1}. ${item.flag || '🌍'} \`${item.phone}\` — *${item.service || 'OTP'}* (${String(item.panelId || 'panel1').toUpperCase()})`);
+    });
+    if (unused.length > 15) lines.push(`_...and ${unused.length - 15} more unused numbers_`);
+  }
+  const rows = [];
+  if (unused.length > 0) {
+    rows.push([{ text: `🗑️ Clear All Unused (${unused.length})`, callback_data: 'adm_clear_all_unused', style: 'danger' }]);
+  }
+  rows.push([{ text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'primary' }]);
+  return sendCleanBoard(ctx, lines.join('\n'), { inline_keyboard: rows }, preferEdit);
+}
+
+async function openMenuDesignBoard(ctx, preferEdit = true) {
+  const lbl = state.menuLabels || {};
+  const text =
+    `🎨 *MENU DESIGN CUSTOMIZER*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `• Get Number: \`${lbl.getNumber}\`\n` +
+    `• Leaderboard: \`${lbl.leaderboard}\`\n` +
+    `• Wallet: \`${lbl.wallet}\`\n` +
+    `• Traffic: \`${lbl.traffic}\`\n` +
+    `• Number File: \`${lbl.numberFile}\`\n` +
+    `• Support: \`${lbl.support}\``;
+  return sendCleanBoard(ctx, text, {
+    inline_keyboard: [
+      [{ text: '✏️ Get Number Btn', callback_data: 'mcfg_getNumber', style: 'primary' }, { text: '✏️ Leaderboard Btn', callback_data: 'mcfg_leaderboard', style: 'primary' }],
+      [{ text: '✏️ Wallet Btn', callback_data: 'mcfg_wallet', style: 'primary' }, { text: '✏️ Traffic Btn', callback_data: 'mcfg_traffic', style: 'primary' }],
+      [{ text: '✏️ Number File Btn', callback_data: 'mcfg_numberFile', style: 'primary' }, { text: '✏️ Support Btn', callback_data: 'mcfg_support', style: 'primary' }],
+      [{ text: '🔄 Reset Default', callback_data: 'mcfg_reset', style: 'danger' }, { text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'success' }]
+    ]
+  }, preferEdit);
+}
+
+async function openFakeOtpConfigBoard(ctx, preferEdit = true) {
+  const cfg = state.fakeOtpConfig || {};
+  const text =
+    `⚙️ *FAKE OTP SETTINGS*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `• *Service:* *${cfg.service || 'Facebook'}*\n` +
+    `• *Prefix/Dial:* \`${cfg.prefix || '237'}\`\n` +
+    `• *OTP Digits:* *${cfg.otpDigits || 6}*\n` +
+    `• *Text Prefix:* \`${cfg.templatePrefix || 'Your code is'}\``;
+  return sendCleanBoard(ctx, text, {
+    inline_keyboard: [
+      [{ text: '📱 Service', callback_data: 'fcfg_service', style: 'primary' }, { text: '🌍 Prefix', callback_data: 'fcfg_prefix', style: 'primary' }],
+      [{ text: '🔢 5 / 6 Digits', callback_data: 'fcfg_digits', style: 'success' }, { text: '📝 Code Text', callback_data: 'fcfg_template', style: 'primary' }],
+      [{ text: '🎲 Send Fake Now', callback_data: 'fcfg_send_now', style: 'success' }, { text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'danger' }]
+    ]
+  }, preferEdit);
+}
+
+async function openRewardMinConfigBoard(ctx, preferEdit = true) {
+  const text =
+    `💸 *REWARD & WITHDRAW SETTINGS*\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `• *OTP Reward:* *৳${Number(state.otpReward || 0)}*\n` +
+    `• *Refer Reward:* *৳${Number(state.referReward || 0)}*\n` +
+    `• *Min Withdraw:* *৳${Number(state.minWithdraw || 0)}*\n` +
+    `• *Withdraw Group:* \`${state.withdrawGroupLink || 'Not Set'}\``;
+  return sendCleanBoard(ctx, text, {
+    inline_keyboard: [
+      [{ text: '💰 Set OTP Rate', callback_data: 'rcfg_otp', style: 'success' }, { text: '🎁 Set Refer Rate', callback_data: 'rcfg_ref', style: 'primary' }],
+      [{ text: '🏦 Set Min Withdraw', callback_data: 'rcfg_minw', style: 'primary' }, { text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'danger' }]
+    ]
+  }, preferEdit);
 }
 
 async function openUserManagementBoard(ctx, page = 0, preferEdit = false) {
@@ -1947,7 +2124,6 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
   await clearPreviousBoards(ctx.chat.id, ctx.from.id, null);
   const activePid = getActiveSyncPanelId();
   const statusData = await fetchPanelBalanceRaw(activePid);
-  const p2Ready = isPanelConfigured('panel2');
   const unusedCustom = (state.customNumbers || []).filter((x) => !x.used).length;
   const usedCustom = (state.customNumbers || []).filter((x) => Boolean(x?.used)).length;
   const p2SyncedCount = (state.panel2SyncedRanges || []).length;
@@ -1960,7 +2136,7 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
     (statusNote ? `🟨 *STATUS BOARD*\n🟩 *${statusNote}*\n\n` : '') +
     `🟦 *ADMIN CONTROL BOARD*\n` +
     `🟩 *Active Users:* *${uStats.activeUsers}* | *Blocked:* *${uStats.blockedUsers}* (Total: *${uStats.totalUsers}*)\n` +
-    `🟪 *Numbers:* *${state.numberHistory.length}* | *OTPs:* *${state.otpStats.total}* | *Rate:* *৳${state.rewardEnabled ? state.otpReward : 0}*\n` +
+    `🟪 *Numbers:* *${state.numberHistory.length}* | *OTPs:* *${state.otpStats.total}* | *Rate:* *৳${state.rewardEnabled ? state.otpReward : 0}* | *Min W:* *৳${state.minWithdraw}*\n` +
     `📊 *OTP Format:* *${state.tableOtpMode ? 'Table' : 'Normal'}* | *Fake:* *${state.fakeOtpConfig.service} / ${state.fakeOtpConfig.otpDigits}d*\n` +
     `🏆 *Mini App URL:* \`${lbUrlText}\`\n` +
     `🟦 *Status:* *${apiStatusText}*\n` +
@@ -1969,6 +2145,7 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
     `🟦 *Main:* \`${state.mainGroupLink}\` (\`${state.mainGroupId || 'No ID'}\`)\n` +
     `🟩 *OTP:* \`${state.otpGroupLink}\` (\`${state.otpGroupId || 'No ID'}\`)\n` +
     `🟪 *Range:* \`${state.rangeGroupLink}\` (\`${state.rangeGroupId || 'No ID'}\`)\n` +
+    `🟨 *Withdraw:* \`${state.withdrawGroupLink}\` (\`${state.withdrawGroupId || 'No ID'}\`)\n` +
     `🟧 *Owner:* \`${state.ownerContact}\` (Extra Admins: *${extraCount}*)`;
 
   const sent = await rawSendMessage(ctx.chat.id, text, getAdminPanelAsMainKeyboard());
@@ -2081,7 +2258,7 @@ async function pollActiveSessionsForOtp() {
       tasks.push((async () => {
         let anyUpdated = false;
         for (const entry of entries) {
-          const pid = normalizePanelId(entry.panelId || sess.item?.panelId || 'panel1');
+          const pid = normalizePanelId(entry.panelId || sess.item?.panelId || getActiveSyncPanelId());
           const otp = await requestOtpFromPanel(entry.orderId, entry.phone, pid);
           if (!otp) continue;
           const dedupeKey = `${String(entry.phone || '').replace(/[^\d]/g, '')}__${String(otp).trim()}`;
@@ -2155,8 +2332,9 @@ bot.action('verify_groups', async (ctx) => {
   await openServiceMenu(ctx, true);
 });
 
-bot.hears(/^🟢 GET NUMBER(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+bot.hears(/GET NUMBER/i, async (ctx) => {
   if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
+  if (isAnyAdmin(ctx.from.id) && /ADMIN PANEL|LEADERBOARD|UNUSED|MENU DESIGN|FAKE|REWARD|WITHDRAW|WEBAPP|BROADCAST|GROUP|STATS|BALANCE|RANGE|NUM STATUS|ENDPOINTS|OWNER|INFO|MAIN MENU/i.test(ctx.message.text)) return;
   await registerUser(ctx.from.id, ctx.from);
   const isAdmin = isAnyAdmin(ctx.from.id);
   if (!isAdmin && state.joinCheckEnabled) {
@@ -2241,8 +2419,89 @@ bot.action('toggle_cc', async (ctx) => {
 
 bot.hears(/^🏆 LEADERBOARD(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
-  await openLeaderboardBoard(ctx, false);
+  await openLeaderboardBoard(ctx, false, false);
 });
+
+bot.hears(/^🏆 Admin Leaderboard(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await openLeaderboardBoard(ctx, false, true);
+});
+
+bot.hears(/^🧹 Unused Nos(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await openUnusedNumbersBoard(ctx, false);
+});
+
+bot.action('adm_clear_all_unused', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  const before = (state.customNumbers || []).length;
+  state.customNumbers = (state.customNumbers || []).filter((x) => Boolean(x?.used));
+  await dbPut('customNumbers/list', state.customNumbers);
+  await safeAnswerCb(ctx, 'Cleared unused numbers');
+  await showAdminBoardInReplyMenu(ctx, `Cleared ${before - state.customNumbers.length} unused numbers from pool.`);
+});
+
+bot.hears(/^🎨 Menu Design(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await openMenuDesignBoard(ctx, false);
+});
+
+bot.action(/^mcfg_(getNumber|leaderboard|wallet|traffic|numberFile|support)$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  const key = ctx.match[1];
+  state.adminWizard.set(ctx.from.id, { step: 'menu_label', key });
+  await safeAnswerCb(ctx);
+  await sendCleanBoard(ctx, `✏️ *EDIT MENU BUTTON (${key})*\n🟩 *Send new button text*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'mcfg_back', style: 'danger' }]] }, true);
+});
+
+bot.action('mcfg_reset', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.menuLabels = { getNumber: '🟢 GET NUMBER ⋮⋮⋮⋮', leaderboard: '🏆 LEADERBOARD', wallet: '🟣 WALLET ⋮⋮⋮⋮', traffic: '🔵 TRAFFIC ⋮⋮⋮⋮', numberFile: '🟡 NUMBER FILE ⋮⋮⋮⋮', support: '🩷 SUPPORT ⋮⋮⋮⋮' };
+  await dbPut('config/menuLabels', state.menuLabels);
+  await safeAnswerCb(ctx, 'Reset menu labels');
+  await openMenuDesignBoard(ctx, true);
+});
+
+bot.action('mcfg_back', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.adminWizard.delete(ctx.from.id);
+  await safeAnswerCb(ctx);
+  await openMenuDesignBoard(ctx, true);
+});
+
+bot.hears(/^⚙️ Fake Config(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await openFakeOtpConfigBoard(ctx, false);
+});
+
+bot.action('fcfg_service', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'fake_service' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `📱 *FAKE OTP SERVICE*\n🟩 *Send service name (e.g. Facebook, WhatsApp, Instagram)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'fcfg_back', style: 'danger' }]] }, true); });
+bot.action('fcfg_prefix', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'fake_prefix' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🌍 *FAKE OTP DIAL PREFIX*\n🟩 *Send dial code (e.g. \`237\`, \`224\`, \`62\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'fcfg_back', style: 'danger' }]] }, true); });
+bot.action('fcfg_digits', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.fakeOtpConfig.otpDigits = Number(state.fakeOtpConfig.otpDigits) === 5 ? 6 : 5;
+  await dbPut('config/fakeOtpConfig', state.fakeOtpConfig);
+  await safeAnswerCb(ctx, `OTP digits: ${state.fakeOtpConfig.otpDigits}`);
+  await openFakeOtpConfigBoard(ctx, true);
+});
+bot.action('fcfg_template', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'fake_template' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `📝 *FAKE OTP TEXT PREFIX*\n🟩 *Send text prefix (e.g. \`Your code is\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'fcfg_back', style: 'danger' }]] }, true); });
+bot.action('fcfg_send_now', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  const fakeItem = generateUniqueFakeOtpItem();
+  const sent = await deliverOtpToUserAndGroup(ctx.from.id, fakeItem, fakeItem.otp, { sendToUser: false });
+  await safeAnswerCb(ctx, sent.ok ? 'Fake OTP sent' : 'Failed');
+  await openFakeOtpConfigBoard(ctx, true);
+});
+bot.action('fcfg_back', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.delete(ctx.from.id); await safeAnswerCb(ctx); await openFakeOtpConfigBoard(ctx, true); });
+
+bot.hears(/^💸 Reward\/Min(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  await openRewardMinConfigBoard(ctx, false);
+});
+
+bot.action('rcfg_otp', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'set_otp_reward' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `💰 *SET OTP REWARD*\n🟩 *Send reward per OTP (e.g. \`0.70\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'rcfg_back', style: 'danger' }]] }, true); });
+bot.action('rcfg_ref', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'set_ref_reward' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🎁 *SET REFER REWARD*\n🟩 *Send referral reward (e.g. \`1.0\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'rcfg_back', style: 'danger' }]] }, true); });
+bot.action('rcfg_minw', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'set_min_withdraw' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🏦 *SET MIN WITHDRAW*\n🟩 *Send minimum withdraw amount (e.g. \`50\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'rcfg_back', style: 'danger' }]] }, true); });
+bot.action('rcfg_back', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.delete(ctx.from.id); await safeAnswerCb(ctx); await openRewardMinConfigBoard(ctx, true); });
 
 bot.hears(/^🟣 WALLET(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
@@ -2553,6 +2812,7 @@ bot.hears(/^👤 Owner(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ct
 bot.hears(/^📢 Main Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'main_grp' }); await sendCleanBoard(ctx, '📢 *MAIN GROUP BOARD*\n🟦 *Send Main Group link and Chat ID*', getAdminPanelAsMainKeyboard()); });
 bot.hears(/^📩 OTP Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'otp_grp' }); await sendCleanBoard(ctx, '📩 *OTP GROUP BOARD*\n🟩 *Send OTP Group link and Chat ID*', getAdminPanelAsMainKeyboard()); });
 bot.hears(/^📡 Range Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'rng_grp' }); await sendCleanBoard(ctx, '📡 *RANGE GROUP BOARD*\n🟦 *Send Range Group link and Chat ID*', getAdminPanelAsMainKeyboard()); });
+bot.hears(/^🏦 Withdraw Grp(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'wdr_grp' }); await sendCleanBoard(ctx, '🏦 *WITHDRAW GROUP BOARD*\n🟨 *Send Withdraw Group link and Chat ID*', getAdminPanelAsMainKeyboard()); });
 bot.hears(/^📣 Broadcast(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'bcast' }); await sendCleanBoard(ctx, '📣 *BROADCAST CARD BOARD*\n🟨 *Type the broadcast message card for all users*', getAdminPanelAsMainKeyboard()); });
 
 bot.hears(/^📊 Stats(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
@@ -2675,6 +2935,67 @@ bot.on('text', async (ctx) => {
       return openSingleUserDetailBoard(ctx, targetUid, backPage, false);
     }
 
+    if (mode === 'menu_label') {
+      const key = wiz.key;
+      state.adminWizard.delete(uid);
+      if (key && state.menuLabels) {
+        state.menuLabels[key] = txt;
+        await dbPut('config/menuLabels', state.menuLabels);
+      }
+      return openMenuDesignBoard(ctx, false);
+    }
+
+    if (mode === 'fake_service') {
+      state.adminWizard.delete(uid);
+      state.fakeOtpConfig.service = txt || 'Facebook';
+      await dbPut('config/fakeOtpConfig', state.fakeOtpConfig);
+      return openFakeOtpConfigBoard(ctx, false);
+    }
+
+    if (mode === 'fake_prefix') {
+      state.adminWizard.delete(uid);
+      state.fakeOtpConfig.prefix = txt.replace(/[^\d]/g, '') || '237';
+      await dbPut('config/fakeOtpConfig', state.fakeOtpConfig);
+      return openFakeOtpConfigBoard(ctx, false);
+    }
+
+    if (mode === 'fake_template') {
+      state.adminWizard.delete(uid);
+      state.fakeOtpConfig.templatePrefix = txt || 'Your code is';
+      await dbPut('config/fakeOtpConfig', state.fakeOtpConfig);
+      return openFakeOtpConfigBoard(ctx, false);
+    }
+
+    if (mode === 'set_otp_reward') {
+      state.adminWizard.delete(uid);
+      const val = Number(txt);
+      if (Number.isFinite(val) && val >= 0) {
+        state.otpReward = Number(val.toFixed(2));
+        await dbPut('config/otpReward', state.otpReward);
+      }
+      return openRewardMinConfigBoard(ctx, false);
+    }
+
+    if (mode === 'set_ref_reward') {
+      state.adminWizard.delete(uid);
+      const val = Number(txt);
+      if (Number.isFinite(val) && val >= 0) {
+        state.referReward = Number(val.toFixed(2));
+        await dbPut('config/referReward', state.referReward);
+      }
+      return openRewardMinConfigBoard(ctx, false);
+    }
+
+    if (mode === 'set_min_withdraw') {
+      state.adminWizard.delete(uid);
+      const val = Number(txt);
+      if (Number.isFinite(val) && val >= 0) {
+        state.minWithdraw = Number(val.toFixed(2));
+        await dbPut('config/minWithdraw', state.minWithdraw);
+      }
+      return openRewardMinConfigBoard(ctx, false);
+    }
+
     if (mode === 'webapp_url') {
       state.adminWizard.delete(uid);
       const cleanWebUrl = txt.trim();
@@ -2728,11 +3049,12 @@ bot.on('text', async (ctx) => {
     }
 
     state.adminWizard.delete(uid);
-    if (mode === 'main_grp' || mode === 'otp_grp' || mode === 'rng_grp') {
+    if (mode === 'main_grp' || mode === 'otp_grp' || mode === 'rng_grp' || mode === 'wdr_grp') {
       const parts = txt.split(/\s+/);
       if (mode === 'main_grp') { state.mainGroupLink = parts[0]; await dbPut('config/mainGroupLink', state.mainGroupLink); if (parts[1]) { state.mainGroupId = parts[1]; await dbPut('config/mainGroupId', state.mainGroupId); } }
       if (mode === 'otp_grp') { state.otpGroupLink = parts[0]; await dbPut('config/otpGroupLink', state.otpGroupLink); if (parts[1]) { state.otpGroupId = parts[1]; await dbPut('config/otpGroupId', state.otpGroupId); } }
       if (mode === 'rng_grp') { state.rangeGroupLink = parts[0]; await dbPut('config/rangeGroupLink', state.rangeGroupLink); if (parts[1]) { state.rangeGroupId = parts[1]; await dbPut('config/rangeGroupId', state.rangeGroupId); } }
+      if (mode === 'wdr_grp') { state.withdrawGroupLink = parts[0]; await dbPut('config/withdrawGroupLink', state.withdrawGroupLink); if (parts[1]) { state.withdrawGroupId = parts[1]; await dbPut('config/withdrawGroupId', state.withdrawGroupId); } }
       return showAdminBoardInReplyMenu(ctx, 'Group settings updated.');
     }
     if (mode === 'owner') { state.ownerContact = txt; await dbPut('config/ownerContact', txt); return showAdminBoardInReplyMenu(ctx, 'Owner contact updated.'); }
@@ -2799,14 +3121,16 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
 
 (async () => {
   if (FIREBASE_DB_URL) {
-    const [u, blk, profs, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, p2SyncedDb, customPool, en, rngEn, rewEn, notifEn, tblMode, jc, mLink, mId, oLink, oId, rLink, rId, own, extraAdminsDb, vUsers, savedSessionsDb, lbUrlDb] = await Promise.all([
+    const [u, blk, profs, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, p2SyncedDb, customPool, en, rngEn, rewEn, notifEn, tblMode, jc, mLink, mId, oLink, oId, rLink, rId, wLink, wId, own, extraAdminsDb, vUsers, savedSessionsDb, lbUrlDb, menuLblDb, fakeCfgDb, otpRewDb, refRewDb, minWDb] = await Promise.all([
       dbGet('users/list'), dbGet('users/blocked'), dbGet('users/profiles'), dbGet('balances'), dbGet('stats/otps'), dbGet('history/numbers'),
       dbGet('config/activeSyncPanel'), dbGet('config/baseUrl'), dbGet('config/apiKey'), dbGet('config/panel2Url'),
       dbGet('config/panel2Key'), dbGet('config/panel2SyncedRanges'), dbGet('customNumbers/list'), dbGet('config/apiUrlEnabled'),
       dbGet('config/rangeEnabled'), dbGet('config/rewardEnabled'), dbGet('config/newNumberNotify'), dbGet('config/tableOtpMode'),
       dbGet('config/joinCheckEnabled'), dbGet('config/mainGroupLink'), dbGet('config/mainGroupId'), dbGet('config/otpGroupLink'),
-      dbGet('config/otpGroupId'), dbGet('config/rangeGroupLink'), dbGet('config/rangeGroupId'), dbGet('config/ownerContact'),
-      dbGet('config/extraAdmins'), dbGet('verifiedUsers'), dbGet('sessions/active'), dbGet('config/leaderboardWebAppUrl')
+      dbGet('config/otpGroupId'), dbGet('config/rangeGroupLink'), dbGet('config/rangeGroupId'), dbGet('config/withdrawGroupLink'),
+      dbGet('config/withdrawGroupId'), dbGet('config/ownerContact'), dbGet('config/extraAdmins'), dbGet('verifiedUsers'),
+      dbGet('sessions/active'), dbGet('config/leaderboardWebAppUrl'), dbGet('config/menuLabels'), dbGet('config/fakeOtpConfig'),
+      dbGet('config/otpReward'), dbGet('config/referReward'), dbGet('config/minWithdraw')
     ]);
     if (Array.isArray(u)) state.users = u;
     if (Array.isArray(blk)) state.blockedUsers = blk;
@@ -2833,8 +3157,15 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
     if (oId) state.otpGroupId = String(oId);
     if (rLink) state.rangeGroupLink = rLink;
     if (rId) state.rangeGroupId = String(rId);
+    if (wLink) state.withdrawGroupLink = wLink;
+    if (wId) state.withdrawGroupId = String(wId);
     if (own) state.ownerContact = String(own);
     if (lbUrlDb) state.leaderboardWebAppUrl = String(lbUrlDb).trim();
+    if (menuLblDb && typeof menuLblDb === 'object') state.menuLabels = { ...state.menuLabels, ...menuLblDb };
+    if (fakeCfgDb && typeof fakeCfgDb === 'object') state.fakeOtpConfig = { ...state.fakeOtpConfig, ...fakeCfgDb };
+    if (typeof otpRewDb === 'number') state.otpReward = otpRewDb;
+    if (typeof refRewDb === 'number') state.referReward = refRewDb;
+    if (typeof minWDb === 'number') state.minWithdraw = minWDb;
     if (Array.isArray(extraAdminsDb)) state.extraAdmins = extraAdminsDb.map((id) => Number(id)).filter((n) => Number.isFinite(n) && n > 0 && n !== MAIN_ADMIN_ID);
     if (vUsers && typeof vUsers === 'object') state.verifiedUsers = vUsers;
     if (savedSessionsDb && typeof savedSessionsDb === 'object') {
