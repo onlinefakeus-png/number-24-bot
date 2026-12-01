@@ -165,7 +165,10 @@ const state = {
     support: '🩷 SUPPORT ⋮⋮⋮⋮'
   },
   fakeOtpConfig: {
+    autoEnabled: false,
+    intervalSeconds: 30,
     service: 'Facebook',
+    countryName: 'Cameroon',
     prefix: '237',
     otpDigits: 6,
     templatePrefix: 'Your code is'
@@ -192,6 +195,7 @@ const usedFakeNumbers = new Set();
 const avatarCache = new Map();
 let lastImsCallTs = 0;
 let isOtpPollingRunning = false;
+let lastAutoFakeTs = 0;
 
 function getLeaderboardMiniAppUrl() {
   const explicit = String(state.leaderboardWebAppUrl || ENV_LEADERBOARD_URL || '').trim();
@@ -244,7 +248,7 @@ async function fetchTelegramUserAvatarBuffer(userId) {
   const uid = String(userId || '').replace(/[^\d]/g, '');
   if (!uid) return null;
   const cached = avatarCache.get(uid);
-  if (cached && Date.now() - cached.ts < 30 * 60 * 1000) return cached.buf;
+  if (cached && Date.now() - cached.ts < 60 * 60 * 1000) return cached.buf;
   try {
     const photosRes = await bot.telegram.callApi('getUserProfilePhotos', { user_id: Number(uid), limit: 1 });
     const sizes = photosRes?.photos?.[0];
@@ -259,7 +263,7 @@ async function fetchTelegramUserAvatarBuffer(userId) {
       return null;
     }
     const fileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileRes.file_path}`;
-    const imgResp = await httpClient.get(fileUrl, { responseType: 'arraybuffer', timeout: 8000 });
+    const imgResp = await httpClient.get(fileUrl, { responseType: 'arraybuffer', timeout: 3500 });
     const buf = Buffer.from(imgResp.data);
     avatarCache.set(uid, { buf, ts: Date.now() });
     return buf;
@@ -329,7 +333,7 @@ function renderLeaderboardMiniAppHtml() {
         <img id="ownerAvatar" class="owner-avatar" src="/api/avatar/${MAIN_ADMIN_ID}" alt="Owner" onerror="this.style.display='none'" />
         <div>
           <h1>🏆 Top OTP Leaderboard</h1>
-          <p id="summaryText">Loading live rankings...</p>
+          <p id="summaryText">Live rankings ready</p>
         </div>
       </div>
     </div>
@@ -343,7 +347,7 @@ function renderLeaderboardMiniAppHtml() {
       </div>
       <div class="me-badge" id="myRankBadge">Rank #—</div>
     </div>
-    <div class="list" id="lbList"></div>
+    <div class="list" id="lbList"><div class="empty">Syncing rankings...</div></div>
   </div>
   <script>
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
@@ -356,50 +360,55 @@ function renderLeaderboardMiniAppHtml() {
     document.getElementById('myName').textContent = currentUserName;
     document.getElementById('myAvatar').src = '/api/avatar/' + encodeURIComponent(currentUserId);
 
+    function renderRows(rows, totalOtps, activeUsers) {
+      document.getElementById('summaryText').textContent =
+        'Total OTPs: ' + (totalOtps || 0) + ' • Active Users: ' + (activeUsers || 0);
+      const meRow = rows.find(r => String(r.uid) === currentUserId);
+      if (meRow) {
+        document.getElementById('myRankBadge').textContent = 'Rank #' + meRow.rank + ' • ' + meRow.otps + ' OTP';
+      }
+      const listEl = document.getElementById('lbList');
+      if (!rows.length) {
+        listEl.innerHTML = '<div class="empty">No leaderboard activity recorded yet.</div>';
+        return;
+      }
+      listEl.innerHTML = rows.map(r => {
+        const isMe = String(r.uid) === currentUserId;
+        const rankClass = r.rank === 1 ? 'r1' : r.rank === 2 ? 'r2' : r.rank === 3 ? 'r3' : '';
+        const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : '#' + r.rank;
+        const labelName = r.name || r.shortUid;
+        return '<div class="row ' + (isMe ? 'me' : '') + '">' +
+          '<div class="left">' +
+            '<div class="rank ' + rankClass + '">' + medal + '</div>' +
+            '<img class="user-avatar" src="' + (r.avatarUrl || ('/api/avatar/' + encodeURIComponent(r.uid))) + '" alt="' + labelName + '" loading="lazy" onerror="this.src=\'/api/avatar/${MAIN_ADMIN_ID}\'" />' +
+            '<div style="min-width:0;">' +
+              '<div class="uid">' + (isMe ? 'You • ' : '') + labelName + '</div>' +
+              '<div class="sub">ID: ' + r.shortUid + ' • Numbers: ' + r.numbers + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="right">' +
+            '<div class="pts">' + r.otps + ' OTP</div>' +
+            '<div class="bal">৳' + Number(r.balance || 0).toFixed(2) + '</div>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
+
     async function loadLeaderboard() {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4500);
       try {
-        const res = await fetch('/api/leaderboard');
+        const res = await fetch('/api/leaderboard', { signal: controller.signal });
+        clearTimeout(timer);
         const data = await res.json();
-        const rows = Array.isArray(data.leaderboard) ? data.leaderboard : [];
-        document.getElementById('summaryText').textContent =
-          'Total OTPs: ' + (data.totalOtps || 0) + ' • Active Users: ' + (data.activeUsers || 0);
-
-        const meRow = rows.find(r => String(r.uid) === currentUserId);
-        if (meRow) {
-          document.getElementById('myRankBadge').textContent = 'Rank #' + meRow.rank + ' • ' + meRow.otps + ' OTP';
-        }
-
-        const listEl = document.getElementById('lbList');
-        if (!rows.length) {
-          listEl.innerHTML = '<div class="empty">No leaderboard activity recorded yet.</div>';
-          return;
-        }
-
-        listEl.innerHTML = rows.map(r => {
-          const isMe = String(r.uid) === currentUserId;
-          const rankClass = r.rank === 1 ? 'r1' : r.rank === 2 ? 'r2' : r.rank === 3 ? 'r3' : '';
-          const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : '#' + r.rank;
-          const labelName = r.name || r.shortUid;
-          return '<div class="row ' + (isMe ? 'me' : '') + '">' +
-            '<div class="left">' +
-              '<div class="rank ' + rankClass + '">' + medal + '</div>' +
-              '<img class="user-avatar" src="' + (r.avatarUrl || ('/api/avatar/' + encodeURIComponent(r.uid))) + '" alt="' + labelName + '" onerror="this.src=\'/api/avatar/${MAIN_ADMIN_ID}\'" />' +
-              '<div style="min-width:0;">' +
-                '<div class="uid">' + (isMe ? 'You • ' : '') + labelName + '</div>' +
-                '<div class="sub">ID: ' + r.shortUid + ' • Numbers: ' + r.numbers + '</div>' +
-              '</div>' +
-            '</div>' +
-            '<div class="right">' +
-              '<div class="pts">' + r.otps + ' OTP</div>' +
-              '<div class="bal">৳' + Number(r.balance || 0).toFixed(2) + '</div>' +
-            '</div>' +
-          '</div>';
-        }).join('');
+        renderRows(Array.isArray(data.leaderboard) ? data.leaderboard : [], data.totalOtps || 0, data.activeUsers || 0);
       } catch (e) {
-        document.getElementById('lbList').innerHTML = '<div class="empty">Failed to load leaderboard data.</div>';
+        clearTimeout(timer);
+        document.getElementById('summaryText').textContent = 'Offline / Retrying...';
       }
     }
     loadLeaderboard();
+    setInterval(loadLeaderboard, 15000);
   </script>
 </body>
 </html>`;
@@ -710,16 +719,23 @@ function randomDigitString(count) {
 function generateUniqueFakeOtpItem() {
   const cfg = state.fakeOtpConfig || {};
   const otpLen = Number(cfg.otpDigits) === 5 ? 5 : 6;
-  const preferredPrefix = String(cfg.prefix || '').replace(/[^\d]/g, '');
   const preferredService = String(cfg.service || '').trim();
+  const preferredCountry = String(cfg.countryName || '').trim();
+  const preferredPrefix = String(cfg.prefix || '').replace(/[^\d]/g, '');
 
   for (let attempt = 0; attempt < 25; attempt++) {
     const p = FAKE_OTP_PROFILES[Math.floor(Math.random() * FAKE_OTP_PROFILES.length)];
-    const dialCode = preferredPrefix || p.code;
-    const cInfo = resolveCountryInfo(dialCode);
+    const cInfo = preferredCountry
+      ? resolveCountryInfo(preferredCountry, preferredPrefix)
+      : preferredPrefix
+        ? resolveCountryInfo(preferredPrefix)
+        : resolveCountryInfo(p.code);
+
+    const dialCode = preferredPrefix || cInfo.dial || p.code;
     const prefix = p.prefixes[Math.floor(Math.random() * p.prefixes.length)];
     const rest = randomDigitString(Math.max(4, p.len - prefix.length));
     const phone = `+${dialCode}${prefix}${rest}`;
+
     if (!usedFakeNumbers.has(phone)) {
       usedFakeNumbers.add(phone);
       if (usedFakeNumbers.size > 5000) {
@@ -727,26 +743,31 @@ function generateUniqueFakeOtpItem() {
         usedFakeNumbers.delete(first);
       }
       const otp = randomDigitString(otpLen);
+      const finalCountryName = preferredCountry || (cInfo.name !== 'Global' ? cInfo.name : p.country);
+      const finalIso = cInfo.iso !== 'GL' ? cInfo.iso : p.iso;
+      const finalFlag = cInfo.flag !== '🌍' ? cInfo.flag : isoToFlag(p.iso);
+
       return {
         service: preferredService || p.service,
         range: `${dialCode}${prefix}`,
         phone,
-        countryName: cInfo.name !== 'Global' ? cInfo.name : p.country,
-        countryIso: cInfo.iso !== 'GL' ? cInfo.iso : p.iso,
-        flag: cInfo.flag !== '🌍' ? cInfo.flag : isoToFlag(p.iso),
+        countryName: finalCountryName,
+        countryIso: finalIso,
+        flag: finalFlag,
         otp,
         smsText: `${cfg.templatePrefix || 'Your code is'} ${otp}`
       };
     }
   }
-  const fallbackDigits = `${randomDigitString(3)}${randomDigitString(8)}`;
-  const cInfo = resolveCountryInfo(fallbackDigits);
+
+  const fallbackDigits = `${preferredPrefix || '237'}${randomDigitString(8)}`;
+  const cInfo = resolveCountryInfo(preferredCountry || fallbackDigits, fallbackDigits);
   const otp = randomDigitString(otpLen);
   return {
     service: preferredService || 'WhatsApp',
     range: fallbackDigits.slice(0, 5),
     phone: `+${fallbackDigits}`,
-    countryName: cInfo.name,
+    countryName: preferredCountry || cInfo.name,
     countryIso: cInfo.iso,
     flag: cInfo.flag,
     otp,
@@ -926,26 +947,30 @@ async function rawDeleteMessage(chatId, messageId) {
 
 function getMainKeyboard(isAdmin) {
   const labels = state.menuLabels || {};
-  const webAppUrl = getLeaderboardMiniAppUrl();
-  const lbText = labels.leaderboard || '🏆 LEADERBOARD';
-  const lbBtn = /^https:\/\//i.test(webAppUrl)
-    ? { text: lbText, web_app: { url: webAppUrl } }
-    : { text: `${lbText} ⋮⋮⋮⋮`, style: 'success' };
-
   const rows = [
     [{ text: labels.getNumber || '🟢 GET NUMBER ⋮⋮⋮⋮', style: 'danger' }],
-    [lbBtn, { text: labels.wallet || '🟣 WALLET ⋮⋮⋮⋮', style: 'success' }],
-    [{ text: labels.traffic || '🔵 TRAFFIC ⋮⋮⋮⋮', style: 'primary' }, { text: labels.numberFile || '🟡 NUMBER FILE ⋮⋮⋮⋮', style: 'danger' }],
-    [{ text: labels.support || '🩷 SUPPORT ⋮⋮⋮⋮', style: 'primary' }]
+    [
+      { text: labels.wallet || '🟣 WALLET ⋮⋮⋮⋮', style: 'success' },
+      { text: labels.traffic || '🔵 TRAFFIC ⋮⋮⋮⋮', style: 'primary' }
+    ],
+    [
+      { text: labels.numberFile || '🟡 NUMBER FILE ⋮⋮⋮⋮', style: 'danger' },
+      { text: labels.support || '🩷 SUPPORT ⋮⋮⋮⋮', style: 'primary' }
+    ]
   ];
   if (isAdmin) rows.push([{ text: '💠 ADMIN PANEL ⋮⋮⋮⋮', style: 'primary' }]);
   return { keyboard: rows, resize_keyboard: true, is_persistent: true };
 }
 
 function getAdminPanelAsMainKeyboard() {
+  const lbUrl = getLeaderboardMiniAppUrl();
+  const lbBtn = /^https:\/\//i.test(lbUrl)
+    ? { text: '🏆 Admin Leaderboard', web_app: { url: lbUrl } }
+    : { text: '🏆 Admin Leaderboard ⋮⋮⋮⋮', style: 'success' };
+
   return {
     keyboard: [
-      [{ text: '🏆 Admin Leaderboard ⋮⋮⋮⋮', style: 'success' }, { text: '🧹 Unused Nos ⋮⋮⋮⋮', style: 'danger' }],
+      [lbBtn, { text: '🧹 Unused Nos ⋮⋮⋮⋮', style: 'danger' }],
       [{ text: state.apiEnabled ? '🟢 API: ON ⋮⋮⋮⋮' : '🔴 API: OFF ⋮⋮⋮⋮', style: state.apiEnabled ? 'success' : 'danger' }, { text: state.rangeEnabled ? '🔢 Range: ON ⋮⋮⋮⋮' : '🔢 Range: OFF ⋮⋮⋮⋮', style: state.rangeEnabled ? 'success' : 'danger' }],
       [{ text: state.rewardEnabled ? '💰 Reward: ON ⋮⋮⋮⋮' : '⚪ Zero Mode ⋮⋮⋮⋮', style: state.rewardEnabled ? 'success' : 'primary' }, { text: state.newNumberNotify ? '🔔 Alert: ON ⋮⋮⋮⋮' : '🔕 Alert: OFF ⋮⋮⋮⋮', style: state.newNumberNotify ? 'success' : 'danger' }],
       [{ text: state.tableOtpMode ? '📊 OTP: Table ⋮⋮⋮⋮' : '📄 OTP: Normal ⋮⋮⋮⋮', style: 'primary' }, { text: state.joinCheckEnabled ? '🔒 Gate: ON ⋮⋮⋮⋮' : '🔓 Gate: OFF ⋮⋮⋮⋮', style: state.joinCheckEnabled ? 'success' : 'danger' }],
@@ -954,7 +979,7 @@ function getAdminPanelAsMainKeyboard() {
       [{ text: '📢 Main Group ⋮⋮⋮⋮', style: 'primary' }, { text: '📩 OTP Group ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '📡 Range Group ⋮⋮⋮⋮', style: 'primary' }, { text: '🏦 Withdraw Grp ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '🏆 WebApp URL ⋮⋮⋮⋮', style: 'success' }, { text: '🎨 Menu Design ⋮⋮⋮⋮', style: 'primary' }],
-      [{ text: '🎲 Fake OTP ⋮⋮⋮⋮', style: 'success' }, { text: '⚙️ Fake Config ⋮⋮⋮⋮', style: 'primary' }],
+      [{ text: state.fakeOtpConfig?.autoEnabled ? '🤖 Auto Fake: ON' : '🎲 Fake OTP ⋮⋮⋮⋮', style: 'success' }, { text: '⚙️ Fake Config ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '💸 Reward/Min ⋮⋮⋮⋮', style: 'success' }, { text: '🧪 Test SMS ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '📊 Stats ⋮⋮⋮⋮', style: 'primary' }, { text: '🧪 Balance API ⋮⋮⋮⋮', style: 'success' }],
       [{ text: '📡 Range API ⋮⋮⋮⋮', style: 'success' }, { text: '📊 Num Status ⋮⋮⋮⋮', style: 'primary' }],
@@ -1946,35 +1971,6 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
   return sendCleanBoard(ctx, `🌍 *${cleanService} — Select Country*`, { inline_keyboard: rows }, preferEdit);
 }
 
-async function openLeaderboardBoard(ctx, preferEdit = false, fromAdminPanel = false) {
-  await registerUser(ctx.from.id, ctx.from);
-  const topRows = getLeaderboardRows(12);
-  const appUrl = getLeaderboardMiniAppUrl();
-  const lines = [
-    fromAdminPanel ? `🏆 *ADMIN LEADERBOARD (OTP & STATS)*` : `🏆 *TOP OTP LEADERBOARD*`,
-    `🟩 *Total OTPs:* *${Number(state.otpStats.total || 0)}*`,
-    `━━━━━━━━━━━━━━━━━━━━`
-  ];
-  if (!topRows.length) {
-    lines.push(`_No rankings recorded yet._`);
-  } else {
-    topRows.forEach((r) => {
-      const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : `*#${r.rank}*`;
-      lines.push(`${medal} *${r.name}* (\`${r.shortUid}\`) — *${r.otps} OTP* | *${r.numbers} Nos* | *৳${r.balance.toFixed(2)}*`);
-    });
-  }
-  const inlineRows = [];
-  if (/^https:\/\//i.test(appUrl)) {
-    inlineRows.push([{ text: '🏆 Open Mini App Leaderboard', web_app: { url: appUrl } }]);
-  }
-  inlineRows.push([
-    fromAdminPanel
-      ? { text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'danger' }
-      : { text: '🟢 Get Number', callback_data: 'back_services', style: 'success' }
-  ]);
-  return sendCleanBoard(ctx, lines.join('\n'), { inline_keyboard: inlineRows }, preferEdit);
-}
-
 async function openUnusedNumbersBoard(ctx, preferEdit = false) {
   const unused = (state.customNumbers || []).filter((x) => !x?.used);
   const lines = [
@@ -2003,19 +1999,24 @@ async function openMenuDesignBoard(ctx, preferEdit = true) {
     `🎨 *MENU DESIGN CUSTOMIZER*\n` +
     `━━━━━━━━━━━━━━━━━━━━\n` +
     `• Get Number: \`${lbl.getNumber}\`\n` +
-    `• Leaderboard: \`${lbl.leaderboard}\`\n` +
     `• Wallet: \`${lbl.wallet}\`\n` +
     `• Traffic: \`${lbl.traffic}\`\n` +
     `• Number File: \`${lbl.numberFile}\`\n` +
     `• Support: \`${lbl.support}\``;
   return sendCleanBoard(ctx, text, {
     inline_keyboard: [
-      [{ text: '✏️ Get Number Btn', callback_data: 'mcfg_getNumber', style: 'primary' }, { text: '✏️ Leaderboard Btn', callback_data: 'mcfg_leaderboard', style: 'primary' }],
-      [{ text: '✏️ Wallet Btn', callback_data: 'mcfg_wallet', style: 'primary' }, { text: '✏️ Traffic Btn', callback_data: 'mcfg_traffic', style: 'primary' }],
-      [{ text: '✏️ Number File Btn', callback_data: 'mcfg_numberFile', style: 'primary' }, { text: '✏️ Support Btn', callback_data: 'mcfg_support', style: 'primary' }],
-      [{ text: '🔄 Reset Default', callback_data: 'mcfg_reset', style: 'danger' }, { text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'success' }]
+      [{ text: '✏️ Get Number Btn', callback_data: 'mcfg_getNumber', style: 'primary' }, { text: '✏️ Wallet Btn', callback_data: 'mcfg_wallet', style: 'primary' }],
+      [{ text: '✏️ Traffic Btn', callback_data: 'mcfg_traffic', style: 'primary' }, { text: '✏️ Number File Btn', callback_data: 'mcfg_numberFile', style: 'primary' }],
+      [{ text: '✏️ Support Btn', callback_data: 'mcfg_support', style: 'primary' }, { text: '🔄 Reset Default', callback_data: 'mcfg_reset', style: 'danger' }],
+      [{ text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'success' }]
     ]
   }, preferEdit);
+}
+
+function formatIntervalLabel(sec) {
+  const s = Math.max(5, Number(sec) || 30);
+  if (s >= 60 && s % 60 === 0) return `${s / 60} min (${s}s)`;
+  return `${s} sec`;
 }
 
 async function openFakeOtpConfigBoard(ctx, preferEdit = true) {
@@ -2023,15 +2024,31 @@ async function openFakeOtpConfigBoard(ctx, preferEdit = true) {
   const text =
     `⚙️ *FAKE OTP SETTINGS*\n` +
     `━━━━━━━━━━━━━━━━━━━━\n` +
+    `• *Auto Mode:* *${cfg.autoEnabled ? '🟢 ON' : '🔴 OFF'}*\n` +
+    `• *Interval:* *${formatIntervalLabel(cfg.intervalSeconds)}*\n` +
     `• *Service:* *${cfg.service || 'Facebook'}*\n` +
-    `• *Prefix/Dial:* \`${cfg.prefix || '237'}\`\n` +
+    `• *Country / Dial:* *${cfg.countryName || 'Cameroon'}* (\`+${cfg.prefix || '237'}\`)\n` +
     `• *OTP Digits:* *${cfg.otpDigits || 6}*\n` +
     `• *Text Prefix:* \`${cfg.templatePrefix || 'Your code is'}\``;
+
   return sendCleanBoard(ctx, text, {
     inline_keyboard: [
-      [{ text: '📱 Service', callback_data: 'fcfg_service', style: 'primary' }, { text: '🌍 Prefix', callback_data: 'fcfg_prefix', style: 'primary' }],
-      [{ text: '🔢 5 / 6 Digits', callback_data: 'fcfg_digits', style: 'success' }, { text: '📝 Code Text', callback_data: 'fcfg_template', style: 'primary' }],
-      [{ text: '🎲 Send Fake Now', callback_data: 'fcfg_send_now', style: 'success' }, { text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'danger' }]
+      [
+        { text: cfg.autoEnabled ? '🔴 Auto: OFF' : '🟢 Auto: ON', callback_data: 'fcfg_toggle_auto', style: cfg.autoEnabled ? 'danger' : 'success' },
+        { text: '⏱️ Time (Sec/Min)', callback_data: 'fcfg_interval', style: 'primary' }
+      ],
+      [
+        { text: '📱 Service', callback_data: 'fcfg_service', style: 'primary' },
+        { text: '🌍 Country / Code', callback_data: 'fcfg_country', style: 'primary' }
+      ],
+      [
+        { text: '🔢 5 / 6 Digits', callback_data: 'fcfg_digits', style: 'success' },
+        { text: '📝 Code Text', callback_data: 'fcfg_template', style: 'primary' }
+      ],
+      [
+        { text: '🎲 Send Fake Now', callback_data: 'fcfg_send_now', style: 'success' },
+        { text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'danger' }
+      ]
     ]
   }, preferEdit);
 }
@@ -2137,7 +2154,7 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
     `🟦 *ADMIN CONTROL BOARD*\n` +
     `🟩 *Active Users:* *${uStats.activeUsers}* | *Blocked:* *${uStats.blockedUsers}* (Total: *${uStats.totalUsers}*)\n` +
     `🟪 *Numbers:* *${state.numberHistory.length}* | *OTPs:* *${state.otpStats.total}* | *Rate:* *৳${state.rewardEnabled ? state.otpReward : 0}* | *Min W:* *৳${state.minWithdraw}*\n` +
-    `📊 *OTP Format:* *${state.tableOtpMode ? 'Table' : 'Normal'}* | *Fake:* *${state.fakeOtpConfig.service} / ${state.fakeOtpConfig.otpDigits}d*\n` +
+    `📊 *OTP Format:* *${state.tableOtpMode ? 'Table' : 'Normal'}* | *Fake Auto:* *${state.fakeOtpConfig.autoEnabled ? 'ON (' + formatIntervalLabel(state.fakeOtpConfig.intervalSeconds) + ')' : 'OFF'}*\n` +
     `🏆 *Mini App URL:* \`${lbUrlText}\`\n` +
     `🟦 *Status:* *${apiStatusText}*\n` +
     `🟦 *Active Panel:* *${activePid === 'panel2' ? 'Panel 2 (NXV SMS)' : 'Panel 1 (IMS)'}*\n` +
@@ -2297,6 +2314,18 @@ async function pollActiveSessionsForOtp() {
 
 setInterval(pollActiveSessionsForOtp, OTP_POLL_MS);
 
+setInterval(async () => {
+  try {
+    const cfg = state.fakeOtpConfig || {};
+    if (!cfg.autoEnabled) return;
+    const intervalMs = Math.max(5, Number(cfg.intervalSeconds) || 30) * 1000;
+    if (Date.now() - lastAutoFakeTs < intervalMs) return;
+    lastAutoFakeTs = Date.now();
+    const fakeItem = generateUniqueFakeOtpItem();
+    await deliverOtpToUserAndGroup(null, fakeItem, fakeItem.otp, { sendToUser: false });
+  } catch (_) {}
+}, 5000);
+
 bot.command('getnumber', async (ctx) => {
   if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
   await registerUser(ctx.from.id, ctx.from);
@@ -2417,14 +2446,23 @@ bot.action('toggle_cc', async (ctx) => {
   try { await rawEditMessageText(ctx.chat.id, ctx.callbackQuery.message.message_id, card.text, card.reply_markup); } catch (_) {}
 });
 
-bot.hears(/^🏆 LEADERBOARD(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
-  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
-  await openLeaderboardBoard(ctx, false, false);
-});
-
 bot.hears(/^🏆 Admin Leaderboard(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
-  await openLeaderboardBoard(ctx, false, true);
+  const appUrl = getLeaderboardMiniAppUrl();
+  if (/^https:\/\//i.test(appUrl)) {
+    return sendCleanBoard(
+      ctx,
+      `🏆 *ADMIN MINI APP LEADERBOARD*\n🟩 *Tap below to open Mini App directly:*`,
+      {
+        inline_keyboard: [
+          [{ text: '🏆 Open Leaderboard Mini App', web_app: { url: appUrl } }],
+          [{ text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'danger' }]
+        ]
+      },
+      false
+    );
+  }
+  return showAdminBoardInReplyMenu(ctx, 'Set an HTTPS Mini App URL via 🏆 WebApp URL first.');
 });
 
 bot.hears(/^🧹 Unused Nos(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
@@ -2446,7 +2484,7 @@ bot.hears(/^🎨 Menu Design(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   await openMenuDesignBoard(ctx, false);
 });
 
-bot.action(/^mcfg_(getNumber|leaderboard|wallet|traffic|numberFile|support)$/, async (ctx) => {
+bot.action(/^mcfg_(getNumber|wallet|traffic|numberFile|support)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const key = ctx.match[1];
   state.adminWizard.set(ctx.from.id, { step: 'menu_label', key });
@@ -2474,8 +2512,40 @@ bot.hears(/^⚙️ Fake Config(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   await openFakeOtpConfigBoard(ctx, false);
 });
 
+bot.action('fcfg_toggle_auto', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.fakeOtpConfig.autoEnabled = !state.fakeOtpConfig.autoEnabled;
+  await dbPut('config/fakeOtpConfig', state.fakeOtpConfig);
+  await safeAnswerCb(ctx, state.fakeOtpConfig.autoEnabled ? 'Auto Fake OTP ON' : 'Auto Fake OTP OFF');
+  await openFakeOtpConfigBoard(ctx, true);
+});
+
+bot.action('fcfg_interval', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.adminWizard.set(ctx.from.id, { step: 'fake_interval' });
+  await safeAnswerCb(ctx);
+  await sendCleanBoard(
+    ctx,
+    `⏱️ *SET FAKE OTP INTERVAL*\n🟩 *Send time in seconds (e.g. \`15\`, \`30\`) or minutes with \`m\` (e.g. \`1m\`, \`2m\`)*`,
+    { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'fcfg_back', style: 'danger' }]] },
+    true
+  );
+});
+
 bot.action('fcfg_service', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'fake_service' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `📱 *FAKE OTP SERVICE*\n🟩 *Send service name (e.g. Facebook, WhatsApp, Instagram)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'fcfg_back', style: 'danger' }]] }, true); });
-bot.action('fcfg_prefix', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'fake_prefix' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🌍 *FAKE OTP DIAL PREFIX*\n🟩 *Send dial code (e.g. \`237\`, \`224\`, \`62\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'fcfg_back', style: 'danger' }]] }, true); });
+
+bot.action('fcfg_country', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.adminWizard.set(ctx.from.id, { step: 'fake_country' });
+  await safeAnswerCb(ctx);
+  await sendCleanBoard(
+    ctx,
+    `🌍 *SET FAKE OTP COUNTRY / DIAL CODE*\n🟩 *Send country name or dial code (e.g. \`Cameroon\`, \`237\`, \`India\`, \`91\`)*`,
+    { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'fcfg_back', style: 'danger' }]] },
+    true
+  );
+});
+
 bot.action('fcfg_digits', async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   state.fakeOtpConfig.otpDigits = Number(state.fakeOtpConfig.otpDigits) === 5 ? 6 : 5;
@@ -2483,14 +2553,17 @@ bot.action('fcfg_digits', async (ctx) => {
   await safeAnswerCb(ctx, `OTP digits: ${state.fakeOtpConfig.otpDigits}`);
   await openFakeOtpConfigBoard(ctx, true);
 });
+
 bot.action('fcfg_template', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'fake_template' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `📝 *FAKE OTP TEXT PREFIX*\n🟩 *Send text prefix (e.g. \`Your code is\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'fcfg_back', style: 'danger' }]] }, true); });
+
 bot.action('fcfg_send_now', async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const fakeItem = generateUniqueFakeOtpItem();
-  const sent = await deliverOtpToUserAndGroup(ctx.from.id, fakeItem, fakeItem.otp, { sendToUser: false });
+  const sent = await deliverOtpToUserAndGroup(null, fakeItem, fakeItem.otp, { sendToUser: false });
   await safeAnswerCb(ctx, sent.ok ? 'Fake OTP sent' : 'Failed');
   await openFakeOtpConfigBoard(ctx, true);
 });
+
 bot.action('fcfg_back', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.delete(ctx.from.id); await safeAnswerCb(ctx); await openFakeOtpConfigBoard(ctx, true); });
 
 bot.hears(/^💸 Reward\/Min(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
@@ -2771,10 +2844,10 @@ bot.hears(/^⬅️ Main Menu(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   await sendCleanBoard(ctx, `🟩 *MAIN MENU BOARD*\n🟦 *Returned to main menu*`, getMainKeyboard(true));
 });
 
-bot.hears(/^🎲 Fake OTP(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+bot.hears(/^(?:🎲 Fake OTP|🤖 Auto Fake: ON)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const fakeItem = generateUniqueFakeOtpItem();
-  const sent = await deliverOtpToUserAndGroup(ctx.from.id, fakeItem, fakeItem.otp, { sendToUser: false });
+  const sent = await deliverOtpToUserAndGroup(null, fakeItem, fakeItem.otp, { sendToUser: false });
   await showAdminBoardInReplyMenu(
     ctx,
     sent.ok
@@ -2785,7 +2858,7 @@ bot.hears(/^🎲 Fake OTP(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 
 bot.hears(/^🧪 Test SMS(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
-  const sent = await deliverOtpToUserAndGroup(ctx.from.id, { service: 'Telegram', range: '249', phone: '+249123456789', countryName: 'Sudan', countryIso: 'SD', flag: '🇸🇩' }, '284915', { sendToUser: false });
+  const sent = await deliverOtpToUserAndGroup(null, { service: 'Telegram', range: '249', phone: '+249123456789', countryName: 'Sudan', countryIso: 'SD', flag: '🇸🇩' }, '284915', { sendToUser: false });
   await showAdminBoardInReplyMenu(ctx, sent.ok ? `Test SMS sent to OTP Group (${sent.target}) (Code: 284-915)` : `Failed to send Test SMS: ${sent.reason}`);
 });
 
@@ -2945,6 +3018,22 @@ bot.on('text', async (ctx) => {
       return openMenuDesignBoard(ctx, false);
     }
 
+    if (mode === 'fake_interval') {
+      state.adminWizard.delete(uid);
+      const raw = txt.trim().toLowerCase();
+      let sec = 30;
+      if (/^\d+(\.\d+)?\s*m(in)?$/.test(raw)) {
+        sec = Math.round(parseFloat(raw) * 60);
+      } else if (/^\d+(\.\d+)?\s*s(ec)?$/.test(raw)) {
+        sec = Math.round(parseFloat(raw));
+      } else if (/^\d+$/.test(raw)) {
+        sec = Number(raw);
+      }
+      state.fakeOtpConfig.intervalSeconds = Math.max(5, Math.min(86400, sec || 30));
+      await dbPut('config/fakeOtpConfig', state.fakeOtpConfig);
+      return openFakeOtpConfigBoard(ctx, false);
+    }
+
     if (mode === 'fake_service') {
       state.adminWizard.delete(uid);
       state.fakeOtpConfig.service = txt || 'Facebook';
@@ -2952,9 +3041,12 @@ bot.on('text', async (ctx) => {
       return openFakeOtpConfigBoard(ctx, false);
     }
 
-    if (mode === 'fake_prefix') {
+    if (mode === 'fake_country') {
       state.adminWizard.delete(uid);
-      state.fakeOtpConfig.prefix = txt.replace(/[^\d]/g, '') || '237';
+      const cInfo = resolveCountryInfo(txt);
+      const digitsOnly = txt.replace(/[^\d]/g, '');
+      state.fakeOtpConfig.countryName = cInfo.name !== 'Global' ? cInfo.name : (txt || 'Cameroon');
+      state.fakeOtpConfig.prefix = digitsOnly || cInfo.dial || state.fakeOtpConfig.prefix || '237';
       await dbPut('config/fakeOtpConfig', state.fakeOtpConfig);
       return openFakeOtpConfigBoard(ctx, false);
     }
