@@ -509,10 +509,13 @@ async function registerUser(userId) {
   if (!userId) return;
   const idStr = String(userId);
   let dirty = false;
-  if (state.blockedUsers.includes(idStr)) { state.blockedUsers = state.blockedUsers.filter((x) => x !== idStr); dirty = true; }
   if (!state.users.includes(idStr)) { state.users.push(idStr); dirty = true; }
   if (state.balances[idStr] === undefined) { state.balances[idStr] = 0; await dbPut(`balances/${idStr}`, 0); }
-  if (dirty) await Promise.allSettled([dbPut('users/list', state.users), dbPut('users/blocked', state.blockedUsers)]);
+  if (dirty) await dbPut('users/list', state.users);
+}
+
+function isUserBlocked(userId) {
+  return (state.blockedUsers || []).map((x) => String(x).trim()).includes(String(userId || '').trim());
 }
 
 async function markUserAsBlocked(userId) {
@@ -523,10 +526,42 @@ async function markUserAsBlocked(userId) {
   }
 }
 
+async function unmarkUserAsBlocked(userId) {
+  const idStr = String(userId || '').trim();
+  if (!idStr) return;
+  const next = (state.blockedUsers || []).filter((x) => String(x).trim() !== idStr);
+  if (next.length !== state.blockedUsers.length) {
+    state.blockedUsers = next;
+    await dbPut('users/blocked', state.blockedUsers);
+  }
+}
+
 function getUserUsageCounts() {
   const allIds = [...new Set([...(state.users || []), ...(state.blockedUsers || [])].map((x) => String(x).trim()).filter(Boolean))];
   const blockedSet = new Set((state.blockedUsers || []).map((x) => String(x).trim()).filter(Boolean));
   return { totalUsers: allIds.length, activeUsers: allIds.filter((id) => !blockedSet.has(id)).length, blockedUsers: blockedSet.size };
+}
+
+function getUserNumberUsageSummary(uid) {
+  const idStr = String(uid || '').trim();
+  const userEntries = (state.numberHistory || []).filter((h) => String(h?.uid || '').trim() === idStr);
+  const countryCountMap = new Map();
+  const serviceCountMap = new Map();
+
+  for (const h of userEntries) {
+    const cInfo = resolveCountryInfo(h?.country || h?.phone, h?.phone);
+    const cLabel = h?.country && h.country !== '🌍 Global' ? h.country : cInfo.label;
+    countryCountMap.set(cLabel, (countryCountMap.get(cLabel) || 0) + 1);
+    const srv = String(h?.service || 'Unknown').trim();
+    serviceCountMap.set(srv, (serviceCountMap.get(srv) || 0) + 1);
+  }
+
+  return {
+    totalNumbers: userEntries.length,
+    entries: userEntries,
+    countries: [...countryCountMap.entries()].sort((a, b) => b[1] - a[1]),
+    services: [...serviceCountMap.entries()].sort((a, b) => b[1] - a[1])
+  };
 }
 
 async function saveNumberToHistory(uid, item) {
@@ -544,7 +579,7 @@ async function saveNumberToHistory(uid, item) {
       countryKey: sub.countryKey || resolveCountryInfo(sub.phone, sub.countryName).key,
       time: new Date().toISOString()
     };
-    state.numberHistory = [entry, ...state.numberHistory.filter((x) => x.phone !== sub.phone)].slice(0, 500);
+    state.numberHistory = [entry, ...state.numberHistory.filter((x) => x.phone !== sub.phone)].slice(0, 1000);
   }
   await dbPut('history/numbers', state.numberHistory);
 }
@@ -594,13 +629,13 @@ function getAdminPanelAsMainKeyboard() {
       [{ text: state.rewardEnabled ? '💰 Reward: ON ⋮⋮⋮⋮' : '⚪ Zero Mode ⋮⋮⋮⋮', style: state.rewardEnabled ? 'success' : 'primary' }, { text: state.newNumberNotify ? '🔔 Alert: ON ⋮⋮⋮⋮' : '🔕 Alert: OFF ⋮⋮⋮⋮', style: state.newNumberNotify ? 'success' : 'danger' }],
       [{ text: state.shortMsgMode ? '📝 Mode: Short ⋮⋮⋮⋮' : '📄 Mode: Long ⋮⋮⋮⋮', style: 'primary' }, { text: state.joinCheckEnabled ? '🔒 Gate: ON ⋮⋮⋮⋮' : '🔓 Gate: OFF ⋮⋮⋮⋮', style: state.joinCheckEnabled ? 'success' : 'danger' }],
       [{ text: '⚙️ Panel 1 ⋮⋮⋮⋮', style: 'success' }, { text: '⚙️ Panel 2 ⋮⋮⋮⋮', style: 'primary' }],
+      [{ text: '👥 Users ⋮⋮⋮⋮', style: 'success' }, { text: '📣 Broadcast ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '📢 Main Group ⋮⋮⋮⋮', style: 'primary' }, { text: '📩 OTP Group ⋮⋮⋮⋮', style: 'primary' }],
-      [{ text: '📡 Range Group ⋮⋮⋮⋮', style: 'primary' }, { text: '📣 Broadcast ⋮⋮⋮⋮', style: 'success' }],
-      [{ text: '🧪 Test SMS ⋮⋮⋮⋮', style: 'success' }, { text: '👥 Stats ⋮⋮⋮⋮', style: 'primary' }],
-      [{ text: '🧪 Balance API ⋮⋮⋮⋮', style: 'success' }, { text: '📡 Range API ⋮⋮⋮⋮', style: 'success' }],
-      [{ text: '📊 Num Status ⋮⋮⋮⋮', style: 'primary' }, { text: '🔗 Endpoints ⋮⋮⋮⋮', style: 'primary' }],
-      [{ text: '👤 Owner ⋮⋮⋮⋮', style: 'primary' }, { text: '🛡️ Info ⋮⋮⋮⋮', style: 'primary' }],
-      [{ text: '⬅️ Main Menu ⋮⋮⋮⋮', style: 'danger' }]
+      [{ text: '📡 Range Group ⋮⋮⋮⋮', style: 'primary' }, { text: '🧪 Test SMS ⋮⋮⋮⋮', style: 'success' }],
+      [{ text: '📊 Stats ⋮⋮⋮⋮', style: 'primary' }, { text: '🧪 Balance API ⋮⋮⋮⋮', style: 'success' }],
+      [{ text: '📡 Range API ⋮⋮⋮⋮', style: 'success' }, { text: '📊 Num Status ⋮⋮⋮⋮', style: 'primary' }],
+      [{ text: '🔗 Endpoints ⋮⋮⋮⋮', style: 'primary' }, { text: '👤 Owner ⋮⋮⋮⋮', style: 'primary' }],
+      [{ text: '🛡️ Info ⋮⋮⋮⋮', style: 'primary' }, { text: '⬅️ Main Menu ⋮⋮⋮⋮', style: 'danger' }]
     ],
     resize_keyboard: true,
     is_persistent: true
@@ -1396,7 +1431,10 @@ async function deliverOtpToUserAndGroup(uid, item, rawOtp, options = {}) {
     } catch (_) {}
   }
   const otpGroupTarget = String(state.otpGroupId || '').trim() || extractUsernameFromLink(state.otpGroupLink);
-  if (!otpGroupTarget) return { ok: false, reason: 'OTP Group/Channel ID or Username is not set.' };
+  if (!otpGroupTarget) {
+    console.warn('[OTP_GROUP_WARN] OTP Group target not set');
+    return { ok: false, reason: 'OTP Group/Channel ID or Username is not set.' };
+  }
   const shortTag = getServiceShortTag(serviceName);
   const prefix = digits.slice(0, 4) || 'N/A';
   const rngCode = item.range && item.range !== 'auto' ? String(item.range) : digits.slice(0, 6);
@@ -1410,8 +1448,10 @@ async function deliverOtpToUserAndGroup(uid, item, rawOtp, options = {}) {
   if (linkRow.length) grpButtons.push(linkRow);
   try {
     await rawSendMessage(otpGroupTarget, groupText, { inline_keyboard: grpButtons });
+    console.log('[OTP_GROUP_SENT]', { target: otpGroupTarget, phone: `+${digits}`, otp: formattedOtp });
     return { ok: true, target: otpGroupTarget };
   } catch (e) {
+    console.error('[OTP_GROUP_ERR]', { target: otpGroupTarget, reason: e.message });
     return { ok: false, reason: e.message };
   }
 }
@@ -1505,6 +1545,79 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
   }
   rows.push([{ text: '⬅️ Back to Services', callback_data: 'back_services', style: 'danger' }]);
   return sendCleanBoard(ctx, `🌍 *${cleanService} — Select Country*`, { inline_keyboard: rows }, preferEdit);
+}
+
+async function openUserManagementBoard(ctx, page = 0, preferEdit = false) {
+  const allUserIds = [...new Set([...(state.users || []), ...(state.blockedUsers || [])].map((id) => String(id).trim()).filter(Boolean))];
+  const sortedIds = allUserIds.sort((a, b) => getUserNumberUsageSummary(b).totalNumbers - getUserNumberUsageSummary(a).totalNumbers);
+  const pageSize = 6;
+  const maxPage = Math.max(0, Math.ceil(sortedIds.length / pageSize) - 1);
+  const safePage = Math.min(Math.max(0, Number(page) || 0), maxPage);
+  const sliceIds = sortedIds.slice(safePage * pageSize, safePage * pageSize + pageSize);
+
+  const lines = [
+    `👥 *USER MANAGEMENT & NUMBER USAGE*`,
+    `🟩 *Total Users:* *${sortedIds.length}* | *Page:* *${safePage + 1}/${maxPage + 1}*`,
+    `━━━━━━━━━━━━━━━━━━━━`
+  ];
+
+  const rows = [];
+  if (!sliceIds.length) {
+    lines.push(`_No users found yet._`);
+  } else {
+    sliceIds.forEach((uid, idx) => {
+      const usage = getUserNumberUsageSummary(uid);
+      const bal = state.rewardEnabled ? Number(state.balances[uid] || 0).toFixed(2) : '0.00';
+      const statusBadge = isUserBlocked(uid) ? '🔴 Blocked' : '🟢 Active';
+      const countryText = usage.countries.length
+        ? usage.countries.map(([cLabel, cnt]) => `${cLabel} (${cnt})`).join(', ')
+        : '_None_';
+      lines.push(
+        `${safePage * pageSize + idx + 1}. \`${uid}\` — *${statusBadge}*`,
+        `   📞 *Numbers Used:* *${usage.totalNumbers}* | 💰 *৳${bal}*`,
+        `   🌍 *Countries:* ${countryText}`
+      );
+      rows.push([{ text: `👤 \`${uid}\` • ${usage.totalNumbers} Nos • ${usage.countries.length} Countries`, callback_data: `adm_usr_view_${uid}__${safePage}`.slice(0, 64), style: 'primary' }]);
+    });
+  }
+
+  const navRow = [];
+  if (safePage > 0) navRow.push({ text: '⬅️ Prev', callback_data: `adm_usr_page_${safePage - 1}`, style: 'primary' });
+  if (safePage < maxPage) navRow.push({ text: 'Next ➡️', callback_data: `adm_usr_page_${safePage + 1}`, style: 'primary' });
+  if (navRow.length) rows.push(navRow);
+  rows.push([{ text: '🔍 Search User by ID', callback_data: 'adm_usr_search', style: 'success' }]);
+  rows.push([{ text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'danger' }]);
+
+  return sendCleanBoard(ctx, lines.join('\n'), { inline_keyboard: rows }, preferEdit);
+}
+
+async function openSingleUserDetailBoard(ctx, targetUid, backPage = 0, preferEdit = true) {
+  const uidStr = String(targetUid || '').trim();
+  const usage = getUserNumberUsageSummary(uidStr);
+  const bal = state.rewardEnabled ? Number(state.balances[uidStr] || 0).toFixed(2) : '0.00';
+  const blocked = isUserBlocked(uidStr);
+  const recentNumbersText = usage.entries.slice(0, 8).map((e, i) => `${i + 1}. ${e.country || '🌍'} \`${e.phone}\` (${e.service || 'OTP'})`).join('\n') || '_No numbers taken yet_';
+  const countryBreakdownText = usage.countries.length
+    ? usage.countries.map(([cLabel, cnt]) => `• ${cLabel}: *${cnt}* numbers`).join('\n')
+    : '• _None_';
+
+  const text =
+    `👤 *USER DETAILS — \`${uidStr}\`*\n` +
+    `• *Status:* ${blocked ? '🔴 Blocked' : '🟢 Active'}\n` +
+    `• *Total Numbers Used:* *${usage.totalNumbers}*\n` +
+    `• *Balance:* *৳${bal}*\n\n` +
+    `🌍 *Country-wise Usage:*\n${countryBreakdownText}\n\n` +
+    `📞 *Recent Numbers:*\n${recentNumbersText}`;
+
+  const rows = [
+    [
+      { text: blocked ? '✅ Unblock User' : '🚫 Block User', callback_data: `adm_usr_toggleblk_${uidStr}__${backPage}`.slice(0, 64), style: blocked ? 'success' : 'danger' },
+      { text: '💰 Set Balance', callback_data: `adm_usr_setbal_${uidStr}__${backPage}`.slice(0, 64), style: 'primary' }
+    ],
+    [{ text: '⬅️ Back to Users', callback_data: `adm_usr_page_${backPage}`, style: 'danger' }]
+  ];
+
+  return sendCleanBoard(ctx, text, { inline_keyboard: rows }, preferEdit);
 }
 
 async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
@@ -1648,7 +1761,15 @@ async function pollActiveSessionsForOtp() {
       tasks.push((async () => {
         let anyUpdated = false;
         for (const entry of entries) {
-          const otp = await requestOtpFromPanel(entry.orderId, entry.phone, normalizePanelId(entry.panelId || sess.item?.panelId || 'panel1'));
+          const pid = normalizePanelId(entry.panelId || sess.item?.panelId || 'panel1');
+          const otp = await requestOtpFromPanel(entry.orderId, entry.phone, pid);
+          console.log('[OTP_POLL_CHECK]', {
+            uid: String(uid),
+            phone: entry.phone,
+            panelId: pid,
+            otpFound: Boolean(otp),
+            otp: otp || null
+          });
           if (!otp) continue;
           const dedupeKey = `${String(entry.phone || '').replace(/[^\d]/g, '')}__${String(otp).trim()}`;
           if (!deliveredOtpKeys.has(dedupeKey)) {
@@ -1665,7 +1786,7 @@ async function pollActiveSessionsForOtp() {
           sess.otpDelivered = true;
           sess.otpValue = otp;
           anyUpdated = true;
-          console.log('[OTP_RECEIVED]', { uid: String(uid), phone: entry.phone, panelId: entry.panelId, otp });
+          console.log('[OTP_RECEIVED]', { uid: String(uid), phone: entry.phone, panelId: pid, otp });
           await deliverOtpToUserAndGroup(uid, entry, otp, { sendToUser: true });
         }
         if (anyUpdated) {
@@ -1687,9 +1808,14 @@ async function pollActiveSessionsForOtp() {
 
 setInterval(pollActiveSessionsForOtp, OTP_POLL_MS);
 
-bot.command('getnumber', async (ctx) => { await registerUser(ctx.from.id); await openServiceMenu(ctx, false); });
+bot.command('getnumber', async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
+  await registerUser(ctx.from.id);
+  await openServiceMenu(ctx, false);
+});
 
 bot.start(async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
   await registerUser(ctx.from.id);
   const isAdmin = isAnyAdmin(ctx.from.id);
   if (!isAdmin && state.joinCheckEnabled) {
@@ -1718,6 +1844,7 @@ bot.action('verify_groups', async (ctx) => {
 });
 
 bot.hears(/^🟢 GET NUMBER(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
   await registerUser(ctx.from.id);
   const isAdmin = isAnyAdmin(ctx.from.id);
   if (!isAdmin && state.joinCheckEnabled) {
@@ -1759,7 +1886,7 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
     }
     const sess = { item: res, items: res.items || [res], countryKey: res.countryKey || 'global', countryName: res.countryName || 'Global', stripCC: false, autoChecker: true, otpDelivered: false, otpValue: null, chatId: ctx.chat?.id, cardMsgId: null };
     await persistUserSession(ctx.from.id, sess);
-    saveNumberToHistory(ctx.from.id, res).catch(() => {});
+    await saveNumberToHistory(ctx.from.id, res);
     const card = buildNumberCard(sess);
     const sent = await sendCleanBoard(ctx, card.text, card.reply_markup, preferEdit);
     if (sent?.message_id) { sess.cardMsgId = sent.message_id; sess.chatId = ctx.chat?.id; await persistUserSession(ctx.from.id, sess); }
@@ -1801,12 +1928,14 @@ bot.action('toggle_cc', async (ctx) => {
 });
 
 bot.hears(/^🟣 WALLET(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
   await registerUser(ctx.from.id);
   const bal = state.rewardEnabled ? Number(state.balances[String(ctx.from.id)] || 0) : 0;
   await sendCleanBoard(ctx, `🟪 *WALLET BOARD*\n🟦 *ID:* \`${ctx.from.id}\`\n🟩 *Balance:* *${bal}*\n🟨 *Min Withdraw:* *${state.minWithdraw}*`, { inline_keyboard: [[{ text: '🟢 Get Number', callback_data: 'back_services', style: 'success' }]] });
 });
 
 bot.hears(/^🔵 TRAFFIC(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
   await registerUser(ctx.from.id);
   const total = Number(state.otpStats.total || 0);
   const list = Object.values(state.otpStats.byCountry || {});
@@ -1815,6 +1944,7 @@ bot.hears(/^🔵 TRAFFIC(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^🟡 NUMBER FILE(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
   await registerUser(ctx.from.id);
   const myHist = state.numberHistory.filter((x) => String(x.uid) === String(ctx.from.id)).slice(0, 10);
   const body = !myHist.length ? '🟩 *No number history yet*' : myHist.map((h, idx) => `🟦 ${idx + 1}. *${h.service}* (${h.country || ''}) | \`${h.phone}\` (Range: \`${h.range || 'auto'}\`)`).join('\n');
@@ -1822,6 +1952,7 @@ bot.hears(/^🟡 NUMBER FILE(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^🩷 SUPPORT(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+  if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
   await registerUser(ctx.from.id);
   state.waitingSupportFrom.add(ctx.from.id);
   await sendCleanBoard(ctx, `🟪 *SUPPORT BOARD*\n🟩 *Type and send your support message*`, { inline_keyboard: [[{ text: '👤 Owner', url: `https://t.me/${String(state.ownerContact || 'noobxvau').replace(/^@/, '')}`, style: 'primary' }]] });
@@ -1830,6 +1961,40 @@ bot.hears(/^🩷 SUPPORT(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 bot.hears(/^💠 ADMIN PANEL(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await showAdminBoardInReplyMenu(ctx); });
 bot.hears(/^⚙️ Panel 1(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openSinglePanelManagerBoard(ctx, 'panel1', false); });
 bot.hears(/^⚙️ Panel 2(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openSinglePanelManagerBoard(ctx, 'panel2', false); });
+bot.hears(/^👥 Users(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openUserManagementBoard(ctx, 0, false); });
+
+bot.action(/^adm_usr_page_(\d+)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await safeAnswerCb(ctx); await openUserManagementBoard(ctx, Number(ctx.match[1] || 0), true); });
+bot.action(/^adm_usr_view_(\d+)__(\d+)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await safeAnswerCb(ctx); await openSingleUserDetailBoard(ctx, ctx.match[1], Number(ctx.match[2] || 0), true); });
+
+bot.action(/^adm_usr_toggleblk_(\d+)__(\d+)$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  const targetUid = String(ctx.match[1] || '').trim();
+  const backPage = Number(ctx.match[2] || 0);
+  if (isUserBlocked(targetUid)) {
+    await unmarkUserAsBlocked(targetUid);
+    await safeAnswerCb(ctx, `User ${targetUid} unblocked`);
+  } else {
+    await markUserAsBlocked(targetUid);
+    await safeAnswerCb(ctx, `User ${targetUid} blocked`);
+  }
+  await openSingleUserDetailBoard(ctx, targetUid, backPage, true);
+});
+
+bot.action(/^adm_usr_setbal_(\d+)__(\d+)$/, async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  const targetUid = String(ctx.match[1] || '').trim();
+  const backPage = Number(ctx.match[2] || 0);
+  state.adminWizard.set(ctx.from.id, { step: 'set_user_balance', targetUid, backPage });
+  await safeAnswerCb(ctx);
+  await sendCleanBoard(ctx, `💰 *SET BALANCE FOR \`${targetUid}\`*\n🟩 *Send new balance amount (e.g. \`25.50\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_usr_view_${targetUid}__${backPage}`, style: 'danger' }]] }, true);
+});
+
+bot.action('adm_usr_search', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.adminWizard.set(ctx.from.id, { step: 'search_user_id' });
+  await safeAnswerCb(ctx);
+  await sendCleanBoard(ctx, `🔍 *SEARCH USER BY ID*\n🟩 *Send Telegram User ID to inspect numbers & countries*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_usr_page_0', style: 'danger' }]] }, true);
+});
 
 bot.action(/^adm_open_(panel1|panel2)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
@@ -2055,7 +2220,7 @@ bot.hears(/^📩 OTP Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdm
 bot.hears(/^📡 Range Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'rng_grp' }); await sendCleanBoard(ctx, '📡 *RANGE GROUP BOARD*\n🟦 *Send Range Group link and Chat ID*', getAdminPanelAsMainKeyboard()); });
 bot.hears(/^📣 Broadcast(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'bcast' }); await sendCleanBoard(ctx, '📣 *BROADCAST CARD BOARD*\n🟨 *Type the broadcast message card for all users*', getAdminPanelAsMainKeyboard()); });
 
-bot.hears(/^👥 Stats(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
+bot.hears(/^📊 Stats(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const uStats = getUserUsageCounts();
   const totalBal = Object.values(state.balances || {}).reduce((a, b) => a + Number(b || 0), 0).toFixed(2);
@@ -2138,6 +2303,7 @@ bot.on('document', async (ctx) => {
 
 bot.on('text', async (ctx) => {
   const uid = ctx.from.id;
+  if (isUserBlocked(uid) && !isAnyAdmin(uid)) return;
   await registerUser(uid);
   const txt = ctx.message.text.trim();
 
@@ -2154,6 +2320,25 @@ bot.on('text', async (ctx) => {
     const wiz = state.adminWizard.get(uid);
     const mode = wiz.step;
     const pid = normalizePanelId(wiz.panelId || 'panel1');
+
+    if (mode === 'search_user_id') {
+      state.adminWizard.delete(uid);
+      const targetUid = txt.replace(/[^\d]/g, '');
+      if (!targetUid) return openUserManagementBoard(ctx, 0, false);
+      return openSingleUserDetailBoard(ctx, targetUid, 0, false);
+    }
+
+    if (mode === 'set_user_balance') {
+      const targetUid = String(wiz.targetUid || '').trim();
+      const backPage = Number(wiz.backPage || 0);
+      state.adminWizard.delete(uid);
+      const amount = Number(txt);
+      if (!Number.isFinite(amount) || amount < 0) return openSingleUserDetailBoard(ctx, targetUid, backPage, false);
+      const rounded = Number(amount.toFixed(2));
+      state.balances[targetUid] = rounded;
+      await dbPut(`balances/${targetUid}`, rounded);
+      return openSingleUserDetailBoard(ctx, targetUid, backPage, false);
+    }
 
     if (mode === 'baseurl' || mode === 'p2_url') {
       state.adminWizard.delete(uid);
