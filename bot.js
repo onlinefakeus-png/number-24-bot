@@ -17,7 +17,7 @@ const IMS_DEFAULT_TOKEN = String(process.env.IMS_API_TOKEN || '').trim();
 const PANEL2_DEFAULT_URL = String(process.env.PANEL2_BASE_URL || 'https://nxv-sms.vercel.app').trim().replace(/\/+$/, '');
 const PANEL2_DEFAULT_TOKEN = String(process.env.PANEL2_API_TOKEN || 'nxv_live_mwr98oy3_ypnnxbi7zjowac7m').trim();
 
-const OTP_POLL_MS = 4000;
+const OTP_POLL_MS = 3500;
 
 if (!BOT_TOKEN) {
   console.error('BOT_TOKEN missing');
@@ -25,7 +25,7 @@ if (!BOT_TOKEN) {
 }
 
 const bot = new Telegraf(BOT_TOKEN);
-const httpClient = axios.create({ timeout: 8500, maxContentLength: 20 * 1024 * 1024, maxBodyLength: 20 * 1024 * 1024 });
+const httpClient = axios.create({ timeout: 9000, maxContentLength: 20 * 1024 * 1024, maxBodyLength: 20 * 1024 * 1024 });
 const regionNamesEn = typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'region' }) : null;
 
 function isoToFlag(iso2) {
@@ -268,7 +268,7 @@ async function paceImsRateLimit(minGapMs = 60) {
   lastImsCallTs = Date.now();
 }
 
-async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 6000, panelId = 'panel1', method = 'get') {
+async function callPanelRequest(endpointUrl, extraParams = {}, timeout = 6500, panelId = 'panel1', method = 'get') {
   await paceImsRateLimit(60);
   const pid = normalizePanelId(panelId);
   const token = getPanelApiToken(pid);
@@ -418,7 +418,8 @@ function formatDashedOtp(otpRaw) {
 function extractOtpCodeFromText(textBody) {
   const raw = String(textBody || '').trim();
   if (!raw) return null;
-  const labeledMatch = raw.match(/(?:code|otp|pin|verification|verify|telegram|whatsapp|facebook|instagram)[^\d]{0,14}(\d{4,8})\b/i);
+  if (/^\d{4,8}$/.test(raw)) return raw;
+  const labeledMatch = raw.match(/(?:code|otp|pin|verification|verify|telegram|whatsapp|facebook|instagram|auth|login)[^\d]{0,16}(\d{4,8})\b/i);
   if (labeledMatch) return labeledMatch[1];
   const dashedMatch = raw.match(/\b(\d{2,4})[-–](\d{2,4})\b/);
   if (dashedMatch) {
@@ -481,6 +482,27 @@ async function dbPut(dbPath, data) {
     console.error('Firebase PUT error:', e.response?.status || e.message);
     return false;
   }
+}
+
+async function persistUserSession(uid, sess) {
+  if (!uid || !sess) return;
+  state.userSession.set(uid, sess);
+  if (!FIREBASE_DB_URL) return;
+  const serializable = {
+    uid: String(uid),
+    item: sess.item || null,
+    items: Array.isArray(sess.items) ? sess.items : (sess.item ? [sess.item] : []),
+    countryKey: sess.countryKey || 'global',
+    countryName: sess.countryName || 'Global',
+    stripCC: Boolean(sess.stripCC),
+    autoChecker: sess.autoChecker !== false,
+    otpDelivered: Boolean(sess.otpDelivered),
+    otpValue: sess.otpValue || null,
+    chatId: sess.chatId || null,
+    cardMsgId: sess.cardMsgId || null,
+    updatedAt: Date.now()
+  };
+  await dbPut(`sessions/active/${uid}`, serializable);
 }
 
 async function registerUser(userId) {
@@ -991,7 +1013,7 @@ async function fetchNxvSingleNumber(service = 'Telegram', range = '', countryHin
     }
   }
   const attemptQueries = candidateRanges.length ? candidateRanges.slice(0, 4).map((rng) => ({ service: cleanSrv, range: rng })) : [{ service: cleanSrv }];
-  const results = await Promise.allSettled(attemptQueries.map((query) => callPanelRequest(`${root}/get-number`, query, 6000, 'panel2', 'get').then((res) => res?.data || {})));
+  const results = await Promise.allSettled(attemptQueries.map((query) => callPanelRequest(`${root}/get-number`, query, 6500, 'panel2', 'get').then((res) => res?.data || {})));
   for (let i = 0; i < results.length; i += 1) {
     if (results[i].status !== 'fulfilled') continue;
     const data = results[i].value || {};
@@ -1025,7 +1047,7 @@ async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
   await Promise.allSettled(
     getPanelRouteCandidates(pid, 'numbers').slice(0, 2).map(async (targetEndpoint) => {
       try {
-        const res = await callPanelRequest(targetEndpoint, { limit: 1000 }, 6000, pid, 'get');
+        const res = await callPanelRequest(targetEndpoint, { limit: 1000 }, 6500, pid, 'get');
         for (const rec of extractRecordsFromUniversalPayload(res?.data || {})) {
           if (isRecordMarkedUsed(rec)) continue;
           const norm = normalizePhone(extractPhoneFromRecord(rec));
@@ -1233,11 +1255,11 @@ async function handleNotificationNumberAction(ctx, service, range, country = '')
     const res = await requestNotificationNumber(cleanService, String(range || 'auto').trim() || 'auto', String(country || '').trim());
     if (!res || res.error) return sendCleanBoard(ctx, `🟧 *NOTIFICATION NUMBER*\n🟦 *${cleanService}* numbers unavailable`, null, false);
     const sess = { item: res, items: res.items || [res], countryKey: res.countryKey || 'global', countryName: res.countryName || 'Global', stripCC: false, autoChecker: true, otpDelivered: false, otpValue: null, chatId: ctx.chat?.id, cardMsgId: null };
-    state.userSession.set(ctx.from.id, sess);
+    await persistUserSession(ctx.from.id, sess);
     await saveNumberToHistory(ctx.from.id, res);
     const card = buildNumberCard(sess);
     const sent = await sendCleanBoard(ctx, card.text, card.reply_markup, false);
-    if (sent?.message_id) { sess.cardMsgId = sent.message_id; sess.chatId = ctx.chat?.id; state.userSession.set(ctx.from.id, sess); }
+    if (sent?.message_id) { sess.cardMsgId = sent.message_id; sess.chatId = ctx.chat?.id; await persistUserSession(ctx.from.id, sess); }
     pollActiveSessionsForOtp().catch(() => {});
   } catch (_) {
     await sendCleanBoard(ctx, `🟧 *NOTIFICATION NUMBER ERROR*\n🟦 *Failed to fetch notification numbers*`, null, false);
@@ -1245,8 +1267,15 @@ async function handleNotificationNumberAction(ctx, service, range, country = '')
 }
 
 function extractMessagesArrayFromPayload(rawData, depth = 0) {
-  if (!rawData || depth > 4) return [];
+  if (!rawData || depth > 5) return [];
   if (Array.isArray(rawData)) return rawData;
+  if (typeof rawData === 'object') {
+    const code = extractOtpCodeFromPayloadObject(rawData);
+    const phone = String(rawData.number || rawData.to || rawData.destination || rawData.phone || rawData.phoneNumber || rawData.phone_number || rawData.msisdn || rawData.did || rawData.recipient || '').trim();
+    if (code && phone) {
+      return [{ number: phone, message: rawData.sms || rawData.message || rawData.text || rawData.content || rawData.body || code, otp: code }];
+    }
+  }
   for (const k of ['records', 'data', 'messages', 'sms', 'items', 'rows', 'list', 'results', 'inbox']) {
     if (Array.isArray(rawData?.[k])) return rawData[k];
     if (rawData?.[k] && typeof rawData[k] === 'object') {
@@ -1257,16 +1286,53 @@ function extractMessagesArrayFromPayload(rawData, depth = 0) {
   return [];
 }
 
+function extractOtpCodeFromPayloadObject(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const directCandidates = [
+    obj.otp, obj.code, obj.pin, obj.verification_code, obj.verificationCode,
+    obj.data?.otp, obj.data?.code, obj.data?.pin, obj.result?.otp, obj.result?.code
+  ];
+  for (const val of directCandidates) {
+    if (val === undefined || val === null || val === '') continue;
+    const parsed = extractOtpCodeFromText(String(val));
+    if (parsed) return parsed;
+  }
+  const textCandidates = [
+    obj.sms, obj.message, obj.text, obj.content, obj.body,
+    obj.data?.sms, obj.data?.message, obj.data?.text, obj.data?.content, obj.data?.body
+  ];
+  for (const txt of textCandidates) {
+    if (!txt) continue;
+    const parsed = extractOtpCodeFromText(String(txt));
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function isPhoneDigitsMatch(rowPhoneDigits, targetDigits) {
+  const a = String(rowPhoneDigits || '').replace(/[^\d]/g, '');
+  const b = String(targetDigits || '').replace(/[^\d]/g, '');
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.endsWith(b) || b.endsWith(a)) return true;
+  const tailLen = Math.min(8, a.length, b.length);
+  return tailLen >= 7 && a.slice(-tailLen) === b.slice(-tailLen);
+}
+
 async function checkNxvOrderOtp(orderId) {
   if (!orderId || !isPanelConfigured('panel2')) return null;
   try {
-    const res = await callPanelRequest(`${getPanelBaseUrl('panel2')}/get-otp`, { order_id: String(orderId).trim() }, 5500, 'panel2', 'get');
+    const res = await callPanelRequest(`${getPanelBaseUrl('panel2')}/get-otp`, { order_id: String(orderId).trim() }, 6500, 'panel2', 'get');
     const data = res?.data || {};
-    if (String(data.status || '').toUpperCase() === 'RECEIVED') {
-      const rawOtp = data.otp || data.code || data.data?.otp || extractOtpCodeFromText(data.sms || data.message || '');
-      if (rawOtp) return String(rawOtp).trim();
+    const statusStr = String(data.status || data.data?.status || '').trim().toUpperCase();
+    const hasReceivedFlag = data.success === true || ['RECEIVED', 'COMPLETED', 'SUCCESS', 'OK', 'DELIVERED', 'DONE'].includes(statusStr) || !statusStr;
+    if (hasReceivedFlag) {
+      const otpCode = extractOtpCodeFromPayloadObject(data);
+      if (otpCode) return otpCode;
     }
-  } catch (_) {}
+  } catch (err) {
+    console.error('[NXV-OTP ERR]:', err.response?.data || err.message);
+  }
   return null;
 }
 
@@ -1274,9 +1340,9 @@ async function fetchPanelMessagesRows(cleanDigits, panelId = 'panel1') {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) return [];
   const probeTasks = [];
-  for (const endpointUrl of getPanelRouteCandidates(pid, 'messages').slice(0, 2)) {
-    for (const params of [{ number: cleanDigits, limit: 50 }, { limit: 50 }]) {
-      probeTasks.push(callPanelRequest(endpointUrl, params, 5000, pid, 'get').then((res) => extractMessagesArrayFromPayload(res.data)).catch(() => []));
+  for (const endpointUrl of getPanelRouteCandidates(pid, 'messages').slice(0, 3)) {
+    for (const params of [{ number: cleanDigits, limit: 100 }, { phone: cleanDigits, limit: 100 }, { limit: 100 }]) {
+      probeTasks.push(callPanelRequest(endpointUrl, params, 6000, pid, 'get').then((res) => extractMessagesArrayFromPayload(res.data)).catch(() => []));
     }
   }
   for (const r of await Promise.allSettled(probeTasks)) {
@@ -1299,8 +1365,8 @@ async function requestOtpFromPanel(orderId, phone, panelId = 'panel1') {
   for (const rows of await Promise.all(panelsToCheck.map((pid) => fetchPanelMessagesRows(cleanDigits, pid)))) {
     for (const row of rows) {
       const rowPhone = String(row?.number || row?.to || row?.destination || row?.phone || row?.phoneNumber || row?.phone_number || row?.msisdn || row?.did || row?.recipient || '').replace(/[^\d]/g, '');
-      if (rowPhone && !rowPhone.endsWith(cleanDigits) && !cleanDigits.endsWith(rowPhone)) continue;
-      const code = extractOtpCodeFromText(String(row?.content || row?.message || row?.text || row?.sms || row?.body || row?.otp || row?.code || ''));
+      if (rowPhone && !isPhoneDigitsMatch(rowPhone, cleanDigits)) continue;
+      const code = extractOtpCodeFromPayloadObject(row);
       if (code) return code;
     }
   }
@@ -1599,10 +1665,11 @@ async function pollActiveSessionsForOtp() {
           sess.otpDelivered = true;
           sess.otpValue = otp;
           anyUpdated = true;
+          console.log('[OTP_RECEIVED]', { uid: String(uid), phone: entry.phone, panelId: entry.panelId, otp });
           await deliverOtpToUserAndGroup(uid, entry, otp, { sendToUser: true });
         }
         if (anyUpdated) {
-          state.userSession.set(uid, sess);
+          await persistUserSession(uid, sess);
           if (sess.chatId && sess.cardMsgId) {
             const updatedCard = buildNumberCard(sess);
             try { await rawEditMessageText(sess.chatId, sess.cardMsgId, updatedCard.text, updatedCard.reply_markup); } catch (_) {}
@@ -1691,11 +1758,11 @@ async function assignAndShowNumber(ctx, service, range, countryHint = '', prefer
       }, preferEdit);
     }
     const sess = { item: res, items: res.items || [res], countryKey: res.countryKey || 'global', countryName: res.countryName || 'Global', stripCC: false, autoChecker: true, otpDelivered: false, otpValue: null, chatId: ctx.chat?.id, cardMsgId: null };
-    state.userSession.set(ctx.from.id, sess);
+    await persistUserSession(ctx.from.id, sess);
     saveNumberToHistory(ctx.from.id, res).catch(() => {});
     const card = buildNumberCard(sess);
     const sent = await sendCleanBoard(ctx, card.text, card.reply_markup, preferEdit);
-    if (sent?.message_id) { sess.cardMsgId = sent.message_id; sess.chatId = ctx.chat?.id; state.userSession.set(ctx.from.id, sess); }
+    if (sent?.message_id) { sess.cardMsgId = sent.message_id; sess.chatId = ctx.chat?.id; await persistUserSession(ctx.from.id, sess); }
     pollActiveSessionsForOtp().catch(() => {});
   } catch (_) {
     await sendCleanBoard(ctx, `🟧 *PANEL ERROR BOARD*\n🟦 *Failed to assign numbers*`, null, preferEdit);
@@ -1716,7 +1783,7 @@ bot.action('toggle_auto_chk', async (ctx) => {
   const sess = state.userSession.get(ctx.from.id);
   if (!sess?.item) return safeAnswerCb(ctx, 'No active number session.');
   sess.autoChecker = sess.autoChecker === false;
-  state.userSession.set(ctx.from.id, sess);
+  await persistUserSession(ctx.from.id, sess);
   await safeAnswerCb(ctx, sess.autoChecker ? 'Auto Checker On' : 'Auto Checker Off');
   const card = buildNumberCard(sess);
   try { await rawEditMessageText(ctx.chat.id, ctx.callbackQuery.message.message_id, card.text, card.reply_markup); } catch (_) {}
@@ -1727,7 +1794,7 @@ bot.action('toggle_cc', async (ctx) => {
   const sess = state.userSession.get(ctx.from.id);
   if (!sess?.item) return safeAnswerCb(ctx, 'No active number session.');
   sess.stripCC = !sess.stripCC;
-  state.userSession.set(ctx.from.id, sess);
+  await persistUserSession(ctx.from.id, sess);
   await safeAnswerCb(ctx, sess.stripCC ? 'CC Removed' : 'CC Restored');
   const card = buildNumberCard(sess);
   try { await rawEditMessageText(ctx.chat.id, ctx.callbackQuery.message.message_id, card.text, card.reply_markup); } catch (_) {}
@@ -2166,14 +2233,14 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
 
 (async () => {
   if (FIREBASE_DB_URL) {
-    const [u, blk, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, p2SyncedDb, customPool, en, rngEn, rewEn, notifEn, shMode, jc, mLink, mId, oLink, oId, rLink, rId, own, extraAdminsDb, vUsers] = await Promise.all([
+    const [u, blk, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, p2SyncedDb, customPool, en, rngEn, rewEn, notifEn, shMode, jc, mLink, mId, oLink, oId, rLink, rId, own, extraAdminsDb, vUsers, savedSessionsDb] = await Promise.all([
       dbGet('users/list'), dbGet('users/blocked'), dbGet('balances'), dbGet('stats/otps'), dbGet('history/numbers'),
       dbGet('config/activeSyncPanel'), dbGet('config/baseUrl'), dbGet('config/apiKey'), dbGet('config/panel2Url'),
       dbGet('config/panel2Key'), dbGet('config/panel2SyncedRanges'), dbGet('customNumbers/list'), dbGet('config/apiUrlEnabled'),
       dbGet('config/rangeEnabled'), dbGet('config/rewardEnabled'), dbGet('config/newNumberNotify'), dbGet('config/shortMsgMode'),
       dbGet('config/joinCheckEnabled'), dbGet('config/mainGroupLink'), dbGet('config/mainGroupId'), dbGet('config/otpGroupLink'),
       dbGet('config/otpGroupId'), dbGet('config/rangeGroupLink'), dbGet('config/rangeGroupId'), dbGet('config/ownerContact'),
-      dbGet('config/extraAdmins'), dbGet('verifiedUsers')
+      dbGet('config/extraAdmins'), dbGet('verifiedUsers'), dbGet('sessions/active')
     ]);
     if (Array.isArray(u)) state.users = u;
     if (Array.isArray(blk)) state.blockedUsers = blk;
@@ -2202,10 +2269,22 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
     if (own) state.ownerContact = String(own);
     if (Array.isArray(extraAdminsDb)) state.extraAdmins = extraAdminsDb.map((id) => Number(id)).filter((n) => Number.isFinite(n) && n > 0 && n !== MAIN_ADMIN_ID);
     if (vUsers && typeof vUsers === 'object') state.verifiedUsers = vUsers;
+    if (savedSessionsDb && typeof savedSessionsDb === 'object') {
+      const nowTs = Date.now();
+      for (const [uidKey, sVal] of Object.entries(savedSessionsDb)) {
+        const numUid = Number(uidKey);
+        if (!Number.isFinite(numUid) || !sVal || typeof sVal !== 'object') continue;
+        if (sVal.updatedAt && nowTs - Number(sVal.updatedAt) > 24 * 60 * 60 * 1000) continue;
+        if (!sVal.otpDelivered && sVal.item?.phone) {
+          state.userSession.set(numUid, sVal);
+        }
+      }
+    }
   }
   try { await bot.telegram.setMyCommands([{ command: 'start', description: 'Open main menu' }, { command: 'getnumber', description: 'Get new numbers' }]); } catch (_) {}
   await bot.launch();
   console.log('English Dual-Panel Unlimited Bot running...');
+  if (state.userSession.size > 0) pollActiveSessionsForOtp().catch(() => {});
 })();
 
 process.once('SIGINT', () => bot.stop('SIGINT'));
