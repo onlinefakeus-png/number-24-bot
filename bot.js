@@ -7,6 +7,7 @@ const RAW_FIREBASE_URL = String(process.env.FIREBASE_DB_URL || '').trim().replac
 const FIREBASE_DB_URL = /^https?:\/\/.+/i.test(RAW_FIREBASE_URL) ? RAW_FIREBASE_URL : '';
 const PORT = process.env.PORT || 10000;
 const SELF_URL = process.env.RENDER_EXTERNAL_URL || '';
+const MINI_APP_URL = String(process.env.MINI_APP_URL || process.env.WEBAPP_URL || '').trim();
 
 const MAIN_ADMIN_ID = 8771921458;
 const BASE_ADMIN_IDS = [MAIN_ADMIN_ID];
@@ -16,6 +17,8 @@ const IMS_DEFAULT_URL = String(process.env.IMS_BASE_URL || 'https://imssms.org/a
 const IMS_DEFAULT_TOKEN = String(process.env.IMS_API_TOKEN || '').trim();
 const PANEL2_DEFAULT_URL = String(process.env.PANEL2_BASE_URL || 'https://nxv-sms.vercel.app').trim().replace(/\/+$/, '');
 const PANEL2_DEFAULT_TOKEN = String(process.env.PANEL2_API_TOKEN || 'nxv_live_mwr98oy3_ypnnxbi7zjowac7m').trim();
+const PANEL3_DEFAULT_URL = String(process.env.PANEL3_BASE_URL || process.env.LAMIX_BASE_URL || '').trim().replace(/\/+$/, '');
+const PANEL3_DEFAULT_TOKEN = String(process.env.PANEL3_API_TOKEN || process.env.LAMIX_API_TOKEN || '').trim();
 
 const OTP_POLL_MS = 3500;
 
@@ -135,6 +138,8 @@ const state = {
   apiKey: IMS_DEFAULT_TOKEN,
   panel2Url: PANEL2_DEFAULT_URL,
   panel2Key: PANEL2_DEFAULT_TOKEN,
+  panel3Url: PANEL3_DEFAULT_URL,
+  panel3Key: PANEL3_DEFAULT_TOKEN,
   panel2SyncedRanges: [],
   customNumbers: [],
   joinCheckEnabled: true,
@@ -170,6 +175,15 @@ const deliveredOtpKeys = new Set();
 let lastImsCallTs = 0;
 let isOtpPollingRunning = false;
 
+function hasMiniAppUrl() {
+  return /^https:\/\//i.test(String(MINI_APP_URL || '').trim());
+}
+
+function getMiniAppRow() {
+  if (!hasMiniAppUrl()) return [];
+  return [[{ text: '🚀 Open Mini App', web_app: { url: String(MINI_APP_URL).trim() } }]];
+}
+
 async function safeAnswerCb(ctx, text = '', showAlert = false) {
   if (!ctx?.callbackQuery) return;
   try {
@@ -191,7 +205,17 @@ function isMainOwner(userId) {
 }
 
 function normalizePanelId(panelId) {
-  return String(panelId || '').toLowerCase() === 'panel2' ? 'panel2' : 'panel1';
+  const p = String(panelId || '').toLowerCase();
+  if (p === 'panel2' || p === 'nxv') return 'panel2';
+  if (p === 'panel3' || p === 'lamix') return 'panel3';
+  return 'panel1';
+}
+
+function getPanelDisplayName(panelId) {
+  const pid = normalizePanelId(panelId);
+  if (pid === 'panel2') return 'Panel 2 (NXV SMS)';
+  if (pid === 'panel3') return 'Panel 3 (Lamix)';
+  return 'Panel 1 (IMS)';
 }
 
 function getActiveSyncPanelId() {
@@ -206,12 +230,16 @@ function cleanBaseRootUrl(rawUrl) {
 
 function getPanelBaseUrl(panelId = 'panel1') {
   const pid = normalizePanelId(panelId);
-  return pid === 'panel2' ? cleanBaseRootUrl(state.panel2Url || PANEL2_DEFAULT_URL || '') : cleanBaseRootUrl(state.baseUrl || IMS_DEFAULT_URL || '');
+  if (pid === 'panel2') return cleanBaseRootUrl(state.panel2Url || PANEL2_DEFAULT_URL || '');
+  if (pid === 'panel3') return cleanBaseRootUrl(state.panel3Url || PANEL3_DEFAULT_URL || '');
+  return cleanBaseRootUrl(state.baseUrl || IMS_DEFAULT_URL || '');
 }
 
 function getPanelApiToken(panelId = 'panel1') {
   const pid = normalizePanelId(panelId);
-  return pid === 'panel2' ? String(state.panel2Key || PANEL2_DEFAULT_TOKEN || '').trim() : String(state.apiKey || IMS_DEFAULT_TOKEN || '').trim();
+  if (pid === 'panel2') return String(state.panel2Key || PANEL2_DEFAULT_TOKEN || '').trim();
+  if (pid === 'panel3') return String(state.panel3Key || PANEL3_DEFAULT_TOKEN || '').trim();
+  return String(state.apiKey || IMS_DEFAULT_TOKEN || '').trim();
 }
 
 function maskImsToken(token) {
@@ -225,7 +253,7 @@ function isPanelConfigured(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
   const hasUrl = Boolean(getPanelBaseUrl(pid));
   const hasKey = Boolean(getPanelApiToken(pid));
-  if (pid === 'panel2') return Boolean(hasUrl && hasKey);
+  if (pid === 'panel2' || pid === 'panel3') return Boolean(hasUrl && hasKey);
   return Boolean(state.apiEnabled && hasUrl && hasKey);
 }
 
@@ -235,6 +263,9 @@ function getPanelEndpoints(panelId = getActiveSyncPanelId()) {
   if (!root) return { base: '', ranges: '', numbers: '', cdrs: '', messages: '', getOtp: '', balance: '' };
   if (pid === 'panel2') {
     return { base: root, ranges: `${root}/active-rangre`, numbers: `${root}/get-number`, cdrs: `${root}/get-otp`, messages: `${root}/get-otp`, getOtp: `${root}/get-otp`, balance: `${root}/balance` };
+  }
+  if (pid === 'panel3') {
+    return { base: root, ranges: `${root}/ranges`, numbers: `${root}/numbers`, cdrs: `${root}/messages`, messages: `${root}/messages`, getOtp: `${root}/messages`, balance: `${root}/balance` };
   }
   return { base: root, ranges: `${root}/ranges`, numbers: `${root}/numbers`, cdrs: `${root}/cdrs`, messages: `${root}/messages`, getOtp: `${root}/messages`, balance: `${root}/messages` };
 }
@@ -615,6 +646,7 @@ async function rawDeleteMessage(chatId, messageId) {
 function getMainKeyboard(isAdmin) {
   const rows = [
     [{ text: '🟢 GET NUMBER ⋮⋮⋮⋮', style: 'danger' }],
+    ...(hasMiniAppUrl() ? [[{ text: '🚀 MINI APP ⋮⋮⋮⋮', web_app: { url: String(MINI_APP_URL).trim() } }]] : []),
     [{ text: '🟣 WALLET ⋮⋮⋮⋮', style: 'success' }, { text: '🔵 TRAFFIC ⋮⋮⋮⋮', style: 'primary' }],
     [{ text: '🩷 SUPPORT ⋮⋮⋮⋮', style: 'primary' }, { text: '🟡 NUMBER FILE ⋮⋮⋮⋮', style: 'danger' }]
   ];
@@ -628,7 +660,7 @@ function getAdminPanelAsMainKeyboard() {
       [{ text: state.apiEnabled ? '🟢 API: ON ⋮⋮⋮⋮' : '🔴 API: OFF ⋮⋮⋮⋮', style: state.apiEnabled ? 'success' : 'danger' }, { text: state.rangeEnabled ? '🔢 Range: ON ⋮⋮⋮⋮' : '🔢 Range: OFF ⋮⋮⋮⋮', style: state.rangeEnabled ? 'success' : 'danger' }],
       [{ text: state.rewardEnabled ? '💰 Reward: ON ⋮⋮⋮⋮' : '⚪ Zero Mode ⋮⋮⋮⋮', style: state.rewardEnabled ? 'success' : 'primary' }, { text: state.newNumberNotify ? '🔔 Alert: ON ⋮⋮⋮⋮' : '🔕 Alert: OFF ⋮⋮⋮⋮', style: state.newNumberNotify ? 'success' : 'danger' }],
       [{ text: state.shortMsgMode ? '📝 Mode: Short ⋮⋮⋮⋮' : '📄 Mode: Long ⋮⋮⋮⋮', style: 'primary' }, { text: state.joinCheckEnabled ? '🔒 Gate: ON ⋮⋮⋮⋮' : '🔓 Gate: OFF ⋮⋮⋮⋮', style: state.joinCheckEnabled ? 'success' : 'danger' }],
-      [{ text: '⚙️ Panel 1 ⋮⋮⋮⋮', style: 'success' }, { text: '⚙️ Panel 2 ⋮⋮⋮⋮', style: 'primary' }],
+      [{ text: '⚙️ Panel 1 ⋮⋮⋮⋮', style: 'success' }, { text: '⚙️ Panel 2 ⋮⋮⋮⋮', style: 'primary' }, { text: '⚙️ Panel 3 ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '👥 Users ⋮⋮⋮⋮', style: 'success' }, { text: '📣 Broadcast ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '📢 Main Group ⋮⋮⋮⋮', style: 'primary' }, { text: '📩 OTP Group ⋮⋮⋮⋮', style: 'primary' }],
       [{ text: '📡 Range Group ⋮⋮⋮⋮', style: 'primary' }, { text: '🧪 Test SMS ⋮⋮⋮⋮', style: 'success' }],
@@ -757,7 +789,7 @@ function normalizeActiveRangeList(rawData) {
 async function fetchActiveRangesWithDebug(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
   if (!isPanelConfigured(pid)) {
-    return { items: [], debug: `Panel ${pid === 'panel2' ? '2' : '1'} API URL or API Key is not configured` };
+    return { items: [], debug: `${getPanelDisplayName(pid)} API URL or API Key is not configured` };
   }
   if (state.cachedRanges && state.cachedRanges.panelId === pid && Date.now() - state.cachedRanges.ts < 15000) {
     return { items: state.cachedRanges.items, debug: 'cached' };
@@ -973,7 +1005,7 @@ async function fetchPanelBalanceRaw(panelId = getActiveSyncPanelId()) {
   for (const url of [...getPanelRouteCandidates(pid, 'messages').slice(0, 2), ...getPanelRouteCandidates(pid, 'numbers').slice(0, 2)]) {
     try {
       const res = await callPanelRequest(url, { limit: 1 }, 5000, pid, 'get');
-      if (res?.data !== undefined && res?.data !== null) return { panel: 'Panel 1 (IMS)', status: 'connected' };
+      if (res?.data !== undefined && res?.data !== null) return { panel: getPanelDisplayName(pid), status: 'connected' };
     } catch (_) {}
   }
   return null;
@@ -1073,7 +1105,7 @@ async function fetchNxvSingleNumber(service = 'Telegram', range = '', countryHin
 
 async function fetchPanelRawNumberRecords(panelId = getActiveSyncPanelId()) {
   const pid = normalizePanelId(panelId);
-  if (!isPanelConfigured(pid)) return { records: [], error: `${pid === 'panel2' ? 'Panel 2' : 'Panel 1'} API URL or API Key is not configured` };
+  if (!isPanelConfigured(pid)) return { records: [], error: `${getPanelDisplayName(pid)} API URL or API Key is not configured` };
   if (pid === 'panel2') {
     const activeRanges = await fetchActiveRanges('panel2');
     return {
@@ -1254,8 +1286,10 @@ async function fetchLiveFallbackEntriesFromPanels(service = 'Telegram', range = 
       if (candidates.length >= maxItems) break;
     }
   }
-  if (candidates.length < maxItems && isPanelConfigured('panel1')) {
-    const { records } = await fetchPanelRawNumberRecords('panel1');
+  for (const fallbackPid of ['panel1', 'panel3']) {
+    if (candidates.length >= maxItems) break;
+    if (!isPanelConfigured(fallbackPid)) continue;
+    const { records } = await fetchPanelRawNumberRecords(fallbackPid);
     for (const rec of records) {
       if (isRecordMarkedUsed(rec)) continue;
       const phone = normalizePhone(extractPhoneFromRecord(rec), countryHint);
@@ -1265,7 +1299,7 @@ async function fetchLiveFallbackEntriesFromPanels(service = 'Telegram', range = 
       const rangeName = String(rec?.range || rec?.rangeId || rec?.country || rec?.country_name || rec?.countryName || '').trim();
       const prefixVal = String(rec?.rangePrefix || rec?.prefix || rec?.code || '').replace(/[^\d]/g, '');
       const cInfo = resolveCountryInfo(rangeName || phone, prefixVal || phone);
-      const entry = { service, phone, panelId: 'panel1', countryKey: cInfo.key, countryName: cInfo.name, countryIso: cInfo.iso, countryLabel: cInfo.label, flag: cInfo.flag, range: prefixVal || digits.slice(0, 6), used: true };
+      const entry = { service, phone, panelId: fallbackPid, countryKey: cInfo.key, countryName: cInfo.name, countryIso: cInfo.iso, countryLabel: cInfo.label, flag: cInfo.flag, range: prefixVal || digits.slice(0, 6), used: true };
       if (!matchesCountryFilter(entry, countryHint)) continue;
       if (range && range !== 'auto' && !/[xX*]{2,}/.test(String(range))) {
         const cleanRngDigits = String(range).replace(/[^\d]/g, '');
@@ -1413,9 +1447,9 @@ async function requestOtpFromPanel(orderId, phone, panelId = 'panel1') {
   if (!phone) return null;
   const cleanDigits = String(phone).replace(/[^\d]/g, '');
   if (!cleanDigits) return null;
-  const otherPid = preferredPid === 'panel2' ? 'panel1' : 'panel2';
-  const panelsToCheck = isPanelConfigured(otherPid) ? [preferredPid, otherPid] : [preferredPid];
-  for (const rows of await Promise.all(panelsToCheck.map((pid) => fetchPanelMessagesRows(cleanDigits, pid)))) {
+  const panelsToCheck = ['panel1', 'panel2', 'panel3'].filter((pid, idx, arr) => arr.indexOf(pid) === idx && isPanelConfigured(pid));
+  const orderedPanels = [preferredPid, ...panelsToCheck.filter((p) => p !== preferredPid)];
+  for (const rows of await Promise.all(orderedPanels.map((pid) => fetchPanelMessagesRows(cleanDigits, pid)))) {
     for (const row of rows) {
       const rowPhone = String(row?.number || row?.to || row?.destination || row?.phone || row?.phoneNumber || row?.phone_number || row?.msisdn || row?.did || row?.recipient || '').replace(/[^\d]/g, '');
       if (rowPhone && !isPhoneDigitsMatch(rowPhone, cleanDigits)) continue;
@@ -1503,6 +1537,7 @@ function buildNumberCard(sess) {
   rows.push([{ text: '🔄 Change Number', callback_data: `chg_num_${encodeURIComponent(serviceName)}__auto__${encodeURIComponent(currentCountry)}`.slice(0, 64), style: 'danger' }]);
   rows.push([{ text: '🔢 Set Range', callback_data: `ask_rng_${encodeURIComponent(serviceName)}`.slice(0, 64), style: 'primary' }]);
   rows.push([{ text: '🌐 Change Country', callback_data: `pick_srv_${encodeURIComponent(serviceName)}`.slice(0, 64), style: 'primary' }]);
+  if (hasMiniAppUrl()) rows.push([{ text: '🚀 Open Mini App', web_app: { url: String(MINI_APP_URL).trim() } }]);
   if (state.otpGroupLink && /^https?:\/\//i.test(state.otpGroupLink)) rows.push([{ text: '📩 Otp Group', url: state.otpGroupLink }]);
   return { text, reply_markup: { inline_keyboard: rows } };
 }
@@ -1516,7 +1551,13 @@ async function openServiceMenu(ctx, preferEdit = false) {
     if (p2?.service) activeServices.add(String(p2.service).trim());
   }
   if (!activeServices.size) {
-    return sendCleanBoard(ctx, `📲 *Select a Service*\n🟧 *No services added yet. Sync & send from Panel 2 or add numbers first.*`, null, preferEdit);
+    const emptyRows = getMiniAppRow();
+    return sendCleanBoard(
+      ctx,
+      `📲 *Select a Service*\n🟧 *No services added yet. Sync & send from Panel 2 or add numbers first.*`,
+      emptyRows.length ? { inline_keyboard: emptyRows } : null,
+      preferEdit
+    );
   }
   const serviceList = [...activeServices];
   const rows = [];
@@ -1525,6 +1566,7 @@ async function openServiceMenu(ctx, preferEdit = false) {
     if (serviceList[i + 1]) row.push({ text: `🟢 ${serviceList[i + 1]}`, callback_data: `pick_srv_${encodeURIComponent(serviceList[i + 1])}`.slice(0, 64), style: 'primary' });
     rows.push(row);
   }
+  if (hasMiniAppUrl()) rows.push(...getMiniAppRow());
   return sendCleanBoard(ctx, `📲 *Select a Service*\n🟢 *Select a service below*`, { inline_keyboard: rows }, preferEdit);
 }
 
@@ -1561,6 +1603,7 @@ async function openCountryMenu(ctx, service, preferEdit = true) {
     }
     rows.push(row);
   }
+  if (hasMiniAppUrl()) rows.push(...getMiniAppRow());
   rows.push([{ text: '⬅️ Back to Services', callback_data: 'back_services', style: 'danger' }]);
   return sendCleanBoard(ctx, `🌍 *${cleanService} — Select Country*`, { inline_keyboard: rows }, preferEdit);
 }
@@ -1644,6 +1687,7 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
   const activePid = getActiveSyncPanelId();
   const statusData = await fetchPanelBalanceRaw(activePid);
   const p2Ready = isPanelConfigured('panel2');
+  const p3Ready = isPanelConfigured('panel3');
   const unusedCustom = (state.customNumbers || []).filter((x) => !x.used).length;
   const usedCustom = (state.customNumbers || []).filter((x) => Boolean(x?.used)).length;
   const p2SyncedCount = (state.panel2SyncedRanges || []).length;
@@ -1657,11 +1701,14 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
     `🟩 *Active Users:* *${uStats.activeUsers}* | *Blocked:* *${uStats.blockedUsers}* (Total: *${uStats.totalUsers}*)\n` +
     `🟪 *Numbers:* *${state.numberHistory.length}* | *OTPs:* *${state.otpStats.total}* | *Rate:* *৳${state.rewardEnabled ? state.otpReward : 0}*\n` +
     `🟦 *Status:* *${apiStatusText}*\n` +
-    `🟦 *Active Panel:* *${activePid === 'panel2' ? 'Panel 2 (NXV SMS)' : 'Panel 1 (IMS)'}*\n` +
+    `🟦 *Active Panel:* *${getPanelDisplayName(activePid)}*\n` +
     `🟦 *Panel 1 URL:* \`${getPanelBaseUrl('panel1') || 'Not Set'}\`\n` +
     `🟨 *Panel 1 Key:* \`${maskImsToken(getPanelApiToken('panel1'))}\`\n` +
     `🟪 *Panel 2 URL:* \`${getPanelBaseUrl('panel2') || 'Not Set'}\` (${p2Ready ? 'Ready' : 'Not Set'})\n` +
     `🟨 *Panel 2 Key:* \`${maskImsToken(getPanelApiToken('panel2'))}\`\n` +
+    `🟩 *Panel 3 (Lamix) URL:* \`${getPanelBaseUrl('panel3') || 'Not Set'}\` (${p3Ready ? 'Ready' : 'Not Set'})\n` +
+    `🟨 *Panel 3 (Lamix) Key:* \`${maskImsToken(getPanelApiToken('panel3'))}\`\n` +
+    `🚀 *Mini App:* \`${hasMiniAppUrl() ? String(MINI_APP_URL).trim() : 'Not Set'}\`\n` +
     `🟩 *Number Pool:* *${unusedCustom} Ready* | *${usedCustom} Used* | *P2 Synced: ${p2SyncedCount}*\n` +
     `🟦 *Main:* \`${state.mainGroupLink}\` (\`${state.mainGroupId || 'No ID'}\`)\n` +
     `🟩 *OTP:* \`${state.otpGroupLink}\` (\`${state.otpGroupId || 'No ID'}\`)\n` +
@@ -1684,19 +1731,21 @@ async function openSinglePanelManagerBoard(ctx, targetPanelId = 'panel1', prefer
   const unusedPanel = panelPool.filter((x) => !x.used).length;
   const usedPanel = panelPool.filter((x) => Boolean(x?.used)).length;
   const p2SyncedCount = (state.panel2SyncedRanges || []).length;
-  const title = pid === 'panel2' ? 'PANEL 2 (NXV SMS API)' : 'PANEL 1 (IMS PANEL)';
+  const title = pid === 'panel2' ? 'PANEL 2 (NXV SMS API)' : pid === 'panel3' ? 'PANEL 3 (LAMIX PANEL)' : 'PANEL 1 (IMS PANEL)';
   const p2InfoLine = pid === 'panel2' ? `📡 *Synced to GET NUMBER:* *${p2SyncedCount}* Service/Country items\n` : '';
+  const urlCb = pid === 'panel2' ? 'adm_set_p2_url' : pid === 'panel3' ? 'adm_set_p3_url' : 'adm_set_baseurl';
+  const keyCb = pid === 'panel2' ? 'adm_set_p2_key' : pid === 'panel3' ? 'adm_set_p3_key' : 'adm_set_apikey';
   const text =
     `⚙️ *${title}*\n` +
     `🟦 *API URL:* \`${getPanelBaseUrl(pid) || 'Not Set'}\`\n` +
     `🟨 *API Key:* \`${maskImsToken(getPanelApiToken(pid))}\`\n` +
     p2InfoLine +
-    `🟩 *${pid === 'panel2' ? 'Panel 2' : 'Panel 1'} Numbers:* *${unusedPanel} Ready / ${usedPanel} Used / ${panelPool.length} Total*\n\n` +
+    `🟩 *${getPanelDisplayName(pid)} Numbers:* *${unusedPanel} Ready / ${usedPanel} Used / ${panelPool.length} Total*\n\n` +
     `Configure *API URL* & *API Key*, use *Add Number* or *Sync Numbers*, or *Delete Numbers* for this panel.`;
 
   return sendCleanBoard(ctx, text, {
     inline_keyboard: [
-      [{ text: '🌐 API URL', callback_data: pid === 'panel2' ? 'adm_set_p2_url' : 'adm_set_baseurl', style: 'primary' }, { text: '🔑 API Key', callback_data: pid === 'panel2' ? 'adm_set_p2_key' : 'adm_set_apikey', style: 'primary' }],
+      [{ text: '🌐 API URL', callback_data: urlCb, style: 'primary' }, { text: '🔑 API Key', callback_data: keyCb, style: 'primary' }],
       [{ text: '➕ Add Number', callback_data: `adm_add_number_${pid}`, style: 'success' }, { text: '🔄 Sync Numbers', callback_data: `adm_sync_panel_${pid}`, style: 'primary' }],
       [{ text: '🧹 Delete Used', callback_data: `adm_del_used_${pid}`, style: 'danger' }, { text: '🗑️ Delete Menu', callback_data: `adm_del_menu_${pid}`, style: 'danger' }],
       [{ text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'primary' }]
@@ -1840,7 +1889,12 @@ bot.start(async (ctx) => {
     const chk = await verifyUserInTwoGroups(ctx.from.id);
     if (!chk.ok) return sendJoinGateBoard(ctx, chk.missingMain, chk.missingOtp, false);
   }
-  await sendCleanBoard(ctx, `🟩 *WELCOME BOARD*\n🟦 *Welcome! Choose an option from the menu below*`, getMainKeyboard(isAdmin));
+  const startInlineRows = getMiniAppRow();
+  await sendCleanBoard(
+    ctx,
+    `🟩 *WELCOME BOARD*\n🟦 *Welcome! Choose an option from the menu below*`,
+    startInlineRows.length ? { inline_keyboard: startInlineRows } : getMainKeyboard(isAdmin)
+  );
 });
 
 bot.action('verify_groups', async (ctx) => {
@@ -1979,6 +2033,7 @@ bot.hears(/^🩷 SUPPORT(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 bot.hears(/^💠 ADMIN PANEL(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await showAdminBoardInReplyMenu(ctx); });
 bot.hears(/^⚙️ Panel 1(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openSinglePanelManagerBoard(ctx, 'panel1', false); });
 bot.hears(/^⚙️ Panel 2(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openSinglePanelManagerBoard(ctx, 'panel2', false); });
+bot.hears(/^⚙️ Panel 3(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openSinglePanelManagerBoard(ctx, 'panel3', false); });
 bot.hears(/^👥 Users(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openUserManagementBoard(ctx, 0, false); });
 
 bot.action(/^adm_usr_page_(\d+)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await safeAnswerCb(ctx); await openUserManagementBoard(ctx, Number(ctx.match[1] || 0), true); });
@@ -2014,7 +2069,7 @@ bot.action('adm_usr_search', async (ctx) => {
   await sendCleanBoard(ctx, `🔍 *SEARCH USER BY ID*\n🟩 *Send Telegram User ID to inspect numbers & countries*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_usr_page_0', style: 'danger' }]] }, true);
 });
 
-bot.action(/^adm_open_(panel1|panel2)$/, async (ctx) => {
+bot.action(/^adm_open_(panel1|panel2|panel3)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.delete(ctx.from.id);
   await safeAnswerCb(ctx);
@@ -2025,8 +2080,10 @@ bot.action('adm_set_baseurl', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) ret
 bot.action('adm_set_apikey', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'key', panelId: 'panel1' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🔑 *SET PANEL 1 API KEY*\n🟦 *Send Panel 1 API Token / Key*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel1', style: 'danger' }]] }, true); });
 bot.action('adm_set_p2_url', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'p2_url', panelId: 'panel2' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🌐 *SET PANEL 2 API URL (NXV SMS)*\n🟦 *Send Panel 2 Base URL*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, true); });
 bot.action('adm_set_p2_key', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'p2_key', panelId: 'panel2' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🔑 *SET PANEL 2 API KEY*\n🟦 *Send Panel 2 API Key*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel2', style: 'danger' }]] }, true); });
+bot.action('adm_set_p3_url', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'p3_url', panelId: 'panel3' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🌐 *SET PANEL 3 API URL (LAMIX)*\n🟦 *Send Lamix Base URL*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel3', style: 'danger' }]] }, true); });
+bot.action('adm_set_p3_key', async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'p3_key', panelId: 'panel3' }); await safeAnswerCb(ctx); await sendCleanBoard(ctx, `🔑 *SET PANEL 3 API KEY (LAMIX)*\n🟦 *Send Lamix API Token / Key*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'adm_open_panel3', style: 'danger' }]] }, true); });
 
-bot.action(/^adm_add_number_(panel1|panel2)$/, async (ctx) => {
+bot.action(/^adm_add_number_(panel1|panel2|panel3)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   state.adminWizard.set(ctx.from.id, { step: 'add_num_service', panelId: pid });
@@ -2034,7 +2091,7 @@ bot.action(/^adm_add_number_(panel1|panel2)$/, async (ctx) => {
   await sendCleanBoard(ctx, `➕ *ADD NUMBER (${pid.toUpperCase()}) — STEP 1/3 (SERVICE)*\n🟩 *Enter service name (e.g. \`Telegram\`, \`WhatsApp\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_open_${pid}`, style: 'danger' }]] }, true);
 });
 
-bot.action(/^adm_sync_panel_(panel1|panel2)$/, async (ctx) => {
+bot.action(/^adm_sync_panel_(panel1|panel2|panel3)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   await safeAnswerCb(ctx, `Syncing ${pid.toUpperCase()}...`);
@@ -2127,7 +2184,7 @@ bot.action(/^adm_sync_custom_(.+)$/, async (ctx) => {
   return sendCleanBoard(ctx, `✍️ *CUSTOM SERVICE*\n🟩 *Type the service name for these new numbers*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: `adm_sync_c_${encodeURIComponent(cKey)}`.slice(0, 64), style: 'danger' }]] }, true);
 });
 
-bot.action(/^adm_del_used_(panel1|panel2)$/, async (ctx) => {
+bot.action(/^adm_del_used_(panel1|panel2|panel3)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   const beforeCount = (state.customNumbers || []).length;
@@ -2137,9 +2194,9 @@ bot.action(/^adm_del_used_(panel1|panel2)$/, async (ctx) => {
   await showAdminBoardInReplyMenu(ctx, `Deleted ${beforeCount - state.customNumbers.length} used numbers from ${pid.toUpperCase()}.`);
 });
 
-bot.action(/^adm_del_menu_(panel1|panel2)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await safeAnswerCb(ctx); await openDeleteNumbersMenu(ctx, normalizePanelId(ctx.match[1]), true); });
+bot.action(/^adm_del_menu_(panel1|panel2|panel3)$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; await safeAnswerCb(ctx); await openDeleteNumbersMenu(ctx, normalizePanelId(ctx.match[1]), true); });
 
-bot.action(/^adm_del_srv_(panel1|panel2)__(.+)$/, async (ctx) => {
+bot.action(/^adm_del_srv_(panel1|panel2|panel3)__(.+)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   const rawSrv = decodeURIComponent(ctx.match[2] || '').trim();
@@ -2156,7 +2213,7 @@ bot.action(/^adm_del_srv_(panel1|panel2)__(.+)$/, async (ctx) => {
   await showAdminBoardInReplyMenu(ctx, `Deleted ${removedTotal} ${rawSrv} items/numbers from ${pid.toUpperCase()}.`);
 });
 
-bot.action(/^adm_del_sc_(panel1|panel2)__(.+)__(.+)$/, async (ctx) => {
+bot.action(/^adm_del_sc_(panel1|panel2|panel3)__(.+)__(.+)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const pid = normalizePanelId(ctx.match[1]);
   const rawSrv = decodeURIComponent(ctx.match[2] || '').trim();
@@ -2268,12 +2325,13 @@ bot.hears(/^🔗 Endpoints(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const ep1 = getPanelEndpoints('panel1');
   const ep2 = getPanelEndpoints('panel2');
-  await sendCleanBoard(ctx, `🔗 *DUAL PANEL ENDPOINTS*\n\n🟦 *Panel 1 (IMS):*\n• Messages: ${ep1.messages || 'Not Set'}\n• Numbers: ${ep1.numbers || 'Not Set'}\n\n🟪 *Panel 2 (NXV SMS):*\n• Base URL: ${ep2.base || 'Not Set'}\n• Get Number: ${ep2.numbers || 'Not Set'}\n• Get OTP: ${ep2.getOtp || 'Not Set'}\n• Active Ranges: ${ep2.ranges || 'Not Set'}`, getAdminPanelAsMainKeyboard());
+  const ep3 = getPanelEndpoints('panel3');
+  await sendCleanBoard(ctx, `🔗 *MULTI PANEL ENDPOINTS*\n\n🟦 *Panel 1 (IMS):*\n• Messages: ${ep1.messages || 'Not Set'}\n• Numbers: ${ep1.numbers || 'Not Set'}\n\n🟪 *Panel 2 (NXV SMS):*\n• Base URL: ${ep2.base || 'Not Set'}\n• Get Number: ${ep2.numbers || 'Not Set'}\n• Get OTP: ${ep2.getOtp || 'Not Set'}\n• Active Ranges: ${ep2.ranges || 'Not Set'}\n\n🟩 *Panel 3 (Lamix):*\n• Base URL: ${ep3.base || 'Not Set'}\n• Messages: ${ep3.messages || 'Not Set'}\n• Numbers: ${ep3.numbers || 'Not Set'}`, getAdminPanelAsMainKeyboard());
 });
 
 bot.hears(/^🛡️ Info(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
-  await sendCleanBoard(ctx, `🛡️ *BOT INFO*\n\n• Main Group: ${state.mainGroupLink}\n• Owner: ${state.ownerContact}\n• Email: mnshiddik11@gmail.com`, getAdminPanelAsMainKeyboard());
+  await sendCleanBoard(ctx, `🛡️ *BOT INFO*\n\n• Main Group: ${state.mainGroupLink}\n• Owner: ${state.ownerContact}\n• Mini App: ${hasMiniAppUrl() ? String(MINI_APP_URL).trim() : 'Not Set'}\n• Email: mnshiddik11@gmail.com`, getAdminPanelAsMainKeyboard());
 });
 
 async function commitAddedNumbers(ctx, wiz) {
@@ -2358,18 +2416,20 @@ bot.on('text', async (ctx) => {
       return openSingleUserDetailBoard(ctx, targetUid, backPage, false);
     }
 
-    if (mode === 'baseurl' || mode === 'p2_url') {
+    if (mode === 'baseurl' || mode === 'p2_url' || mode === 'p3_url') {
       state.adminWizard.delete(uid);
       const cleanedUrl = txt.replace(/\/+$/, '');
       if (!/^https?:\/\//i.test(cleanedUrl)) return showAdminBoardInReplyMenu(ctx, 'Please enter a valid http/https URL.');
       if (mode === 'p2_url') { state.panel2Url = cleanedUrl; await dbPut('config/panel2Url', cleanedUrl); }
+      else if (mode === 'p3_url') { state.panel3Url = cleanedUrl; await dbPut('config/panel3Url', cleanedUrl); }
       else { state.baseUrl = cleanedUrl; await dbPut('config/baseUrl', cleanedUrl); }
       state.cachedRanges = null; state.cachedPanel2Grouped = null; state.cachedNumbers = null;
       return showAdminBoardInReplyMenu(ctx, `API URL updated: ${cleanedUrl}`);
     }
-    if (mode === 'key' || mode === 'p2_key') {
+    if (mode === 'key' || mode === 'p2_key' || mode === 'p3_key') {
       state.adminWizard.delete(uid);
       if (mode === 'p2_key') { state.panel2Key = txt; await dbPut('config/panel2Key', txt); }
+      else if (mode === 'p3_key') { state.panel3Key = txt; await dbPut('config/panel3Key', txt); }
       else { state.apiKey = txt; await dbPut('config/apiKey', txt); }
       state.cachedRanges = null; state.cachedPanel2Grouped = null; state.cachedNumbers = null;
       return showAdminBoardInReplyMenu(ctx, 'API Key updated.');
@@ -2436,14 +2496,15 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
 
 (async () => {
   if (FIREBASE_DB_URL) {
-    const [u, blk, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, p2SyncedDb, customPool, en, rngEn, rewEn, notifEn, shMode, jc, mLink, mId, oLink, oId, rLink, rId, own, extraAdminsDb, vUsers, savedSessionsDb] = await Promise.all([
+    const [u, blk, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, p3UrlDb, p3KeyDb, p2SyncedDb, customPool, en, rngEn, rewEn, notifEn, shMode, jc, mLink, mId, oLink, oId, rLink, rId, own, extraAdminsDb, vUsers, savedSessionsDb] = await Promise.all([
       dbGet('users/list'), dbGet('users/blocked'), dbGet('balances'), dbGet('stats/otps'), dbGet('history/numbers'),
       dbGet('config/activeSyncPanel'), dbGet('config/baseUrl'), dbGet('config/apiKey'), dbGet('config/panel2Url'),
-      dbGet('config/panel2Key'), dbGet('config/panel2SyncedRanges'), dbGet('customNumbers/list'), dbGet('config/apiUrlEnabled'),
-      dbGet('config/rangeEnabled'), dbGet('config/rewardEnabled'), dbGet('config/newNumberNotify'), dbGet('config/shortMsgMode'),
-      dbGet('config/joinCheckEnabled'), dbGet('config/mainGroupLink'), dbGet('config/mainGroupId'), dbGet('config/otpGroupLink'),
-      dbGet('config/otpGroupId'), dbGet('config/rangeGroupLink'), dbGet('config/rangeGroupId'), dbGet('config/ownerContact'),
-      dbGet('config/extraAdmins'), dbGet('verifiedUsers'), dbGet('sessions/active')
+      dbGet('config/panel2Key'), dbGet('config/panel3Url'), dbGet('config/panel3Key'), dbGet('config/panel2SyncedRanges'),
+      dbGet('customNumbers/list'), dbGet('config/apiUrlEnabled'), dbGet('config/rangeEnabled'), dbGet('config/rewardEnabled'),
+      dbGet('config/newNumberNotify'), dbGet('config/shortMsgMode'), dbGet('config/joinCheckEnabled'), dbGet('config/mainGroupLink'),
+      dbGet('config/mainGroupId'), dbGet('config/otpGroupLink'), dbGet('config/otpGroupId'), dbGet('config/rangeGroupLink'),
+      dbGet('config/rangeGroupId'), dbGet('config/ownerContact'), dbGet('config/extraAdmins'), dbGet('verifiedUsers'),
+      dbGet('sessions/active')
     ]);
     if (Array.isArray(u)) state.users = u;
     if (Array.isArray(blk)) state.blockedUsers = blk;
@@ -2455,6 +2516,8 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
     if (key) state.apiKey = key;
     if (p2UrlDb) state.panel2Url = String(p2UrlDb).trim();
     if (p2KeyDb) state.panel2Key = p2KeyDb;
+    if (p3UrlDb) state.panel3Url = String(p3UrlDb).trim();
+    if (p3KeyDb) state.panel3Key = p3KeyDb;
     if (Array.isArray(p2SyncedDb)) state.panel2SyncedRanges = p2SyncedDb;
     if (Array.isArray(customPool)) state.customNumbers = customPool;
     if (typeof en === 'boolean') state.apiEnabled = en;
@@ -2486,7 +2549,7 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
   }
   try { await bot.telegram.setMyCommands([{ command: 'start', description: 'Open main menu' }, { command: 'getnumber', description: 'Get new numbers' }]); } catch (_) {}
   await bot.launch();
-  console.log('English Dual-Panel Unlimited Bot running...');
+  console.log('Multi-Panel & Mini App Bot running...');
   if (state.userSession.size > 0) pollActiveSessionsForOtp().catch(() => {});
 })();
 
