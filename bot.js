@@ -201,7 +201,7 @@ function getLeaderboardMiniAppUrl() {
   const explicit = String(state.leaderboardWebAppUrl || ENV_LEADERBOARD_URL || '').trim();
   if (/^https:\/\//i.test(explicit)) return explicit;
   if (/^https:\/\//i.test(SELF_URL)) return `${SELF_URL}/leaderboard`;
-  return '';
+  return 'https://number-24-bot-1.onrender.com/leaderboard';
 }
 
 function getDisplayNameForUser(uid, fallbackName = '') {
@@ -396,15 +396,19 @@ function renderLeaderboardMiniAppHtml() {
 
     async function loadLeaderboard() {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
+      const timer = setTimeout(() => controller.abort(), 5500);
       try {
-        const res = await fetch('/api/leaderboard', { signal: controller.signal });
+        const res = await fetch('/api/leaderboard?t=' + Date.now(), { signal: controller.signal, cache: 'no-store' });
         clearTimeout(timer);
         const data = await res.json();
         renderRows(Array.isArray(data.leaderboard) ? data.leaderboard : [], data.totalOtps || 0, data.activeUsers || 0);
       } catch (e) {
         clearTimeout(timer);
         document.getElementById('summaryText').textContent = 'Offline / Retrying...';
+        const listEl = document.getElementById('lbList');
+        if (listEl && listEl.textContent.includes('Syncing rankings')) {
+          listEl.innerHTML = '<div class="empty">Unable to reach leaderboard API right now. Retrying automatically...</div>';
+        }
       }
     }
     loadLeaderboard();
@@ -1006,7 +1010,6 @@ async function sendCleanBoard(ctx, text, reply_markup = null, preferEdit = false
   const userId = ctx.from?.id;
   const activeMsgId = ctx.callbackQuery?.message?.message_id || null;
   const incomingUserMsgId = ctx.message?.message_id || null;
-  const fallbackKb = getMainKeyboard(isAnyAdmin(userId));
   if (incomingUserMsgId && chatId) rawDeleteMessage(chatId, incomingUserMsgId).catch(() => {});
   if (activeMsgId && preferEdit && chatId) {
     try {
@@ -1019,7 +1022,7 @@ async function sendCleanBoard(ctx, text, reply_markup = null, preferEdit = false
     } catch (_) {}
   }
   await clearPreviousBoards(chatId, userId, null);
-  const sent = await rawSendMessage(chatId, text, reply_markup || fallbackKb);
+  const sent = await rawSendMessage(chatId, text, reply_markup || null);
   if (userId && sent?.message_id) {
     state.lastBotBoardMsg.set(userId, sent.message_id);
     state.userBoardHistory.set(`${chatId}_${userId}`, [sent.message_id]);
@@ -2258,9 +2261,26 @@ async function openOwnerManagerBoard(ctx, preferEdit = false) {
   if (mainFlag) {
     rows.push([{ text: '➕ Add New Owner ID', callback_data: 'own_add_id', style: 'success' }, { text: '✏️ Edit Owner Tag', callback_data: 'own_set_tag', style: 'primary' }]);
     for (const eid of extraList) rows.push([{ text: `🗑️ Delete Owner ${eid}`, callback_data: `own_del_id_${eid}`, style: 'danger' }]);
-  } else lines.push(`\n⚠️ _Only Main Owner can add or remove owners._`);
+  } else {
+    rows.push([{ text: '✏️ Edit Owner Tag', callback_data: 'own_set_tag', style: 'primary' }]);
+  }
   rows.push([{ text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'primary' }]);
   return sendCleanBoard(ctx, lines.join('\n'), { inline_keyboard: rows }, preferEdit);
+}
+
+async function openInfoBoard(ctx, preferEdit = false) {
+  const text =
+    `🛡️ *BOT INFO*\n\n` +
+    `• *Main Group:* \`${state.mainGroupLink}\` (\`${state.mainGroupId || 'No ID'}\`)\n` +
+    `• *OTP Group:* \`${state.otpGroupLink}\` (\`${state.otpGroupId || 'No ID'}\`)\n` +
+    `• *Owner:* \`${state.ownerContact}\`\n` +
+    `• *Email:* \`mnshiddik11@gmail.com\``;
+  return sendCleanBoard(ctx, text, {
+    inline_keyboard: [
+      [{ text: '✏️ Edit Main Group', callback_data: 'info_edit_main_grp', style: 'primary' }, { text: '✏️ Edit OTP Group', callback_data: 'info_edit_otp_grp', style: 'primary' }],
+      [{ text: '⬅️ Back to Admin', callback_data: 'adm_back_board', style: 'danger' }]
+    ]
+  }, preferEdit);
 }
 
 async function pollActiveSessionsForOtp() {
@@ -2819,10 +2839,31 @@ bot.action('own_add_id', async (ctx) => {
 });
 
 bot.action('own_set_tag', async (ctx) => {
-  if (!isMainOwner(ctx.from.id)) return safeAnswerCb(ctx, 'Only Main Owner can edit owner contact.', true);
+  if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'owner' });
   await safeAnswerCb(ctx);
-  await sendCleanBoard(ctx, `✏️ *SET OWNER CONTACT*\n🟦 *Send new Owner username (@username)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'own_back_menu', style: 'danger' }]] }, true);
+  await sendCleanBoard(ctx, `✏️ *EDIT OWNER CONTACT*\n🟦 *Current:* \`${state.ownerContact}\`\n🟩 *Send new Owner username (\`@username\`)*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'own_back_menu', style: 'danger' }]] }, true);
+});
+
+bot.action('info_edit_main_grp', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.adminWizard.set(ctx.from.id, { step: 'main_grp' });
+  await safeAnswerCb(ctx);
+  await sendCleanBoard(ctx, `✏️ *EDIT MAIN GROUP*\n🟦 *Current:* \`${state.mainGroupLink}\` (\`${state.mainGroupId || 'No ID'}\`)\n🟩 *Send new Main Group link and Chat ID*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'info_back_board', style: 'danger' }]] }, true);
+});
+
+bot.action('info_edit_otp_grp', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.adminWizard.set(ctx.from.id, { step: 'otp_grp' });
+  await safeAnswerCb(ctx);
+  await sendCleanBoard(ctx, `✏️ *EDIT OTP GROUP*\n🟦 *Current:* \`${state.otpGroupLink}\` (\`${state.otpGroupId || 'No ID'}\`)\n🟩 *Send new OTP Group link and Chat ID*`, { inline_keyboard: [[{ text: '⬅️ Back', callback_data: 'info_back_board', style: 'danger' }]] }, true);
+});
+
+bot.action('info_back_board', async (ctx) => {
+  if (!isAnyAdmin(ctx.from.id)) return;
+  state.adminWizard.delete(ctx.from.id);
+  await safeAnswerCb(ctx);
+  await openInfoBoard(ctx, true);
 });
 
 bot.action(/^own_del_id_(\d+)$/, async (ctx) => {
@@ -2865,7 +2906,7 @@ bot.hears(/^🧪 Test SMS(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 bot.hears(/^🏆 WebApp URL(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'webapp_url' });
-  await sendCleanBoard(ctx, `🏆 *LEADERBOARD MINI APP URL*\n🟦 *Send HTTPS URL for Mini App Leaderboard (e.g. \`https://your-app.onrender.com/leaderboard\`)*`, getAdminPanelAsMainKeyboard());
+  await sendCleanBoard(ctx, `🏆 *LEADERBOARD MINI APP URL*\n🟦 *Send HTTPS URL for Mini App Leaderboard (e.g. \`https://number-24-bot-1.onrender.com/leaderboard\`)*`);
 });
 
 bot.hears(/^(?:🟢 API: ON|🔴 API: OFF)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
@@ -2882,48 +2923,48 @@ bot.hears(/^(?:🔔 Alert: ON|🔕 Alert: OFF)(?:\s*⋮⋮⋮⋮)?$/, async (ctx
 bot.hears(/^(?:📊 OTP: Table|📄 OTP: Normal)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.tableOtpMode = !state.tableOtpMode; await dbPut('config/tableOtpMode', state.tableOtpMode); await showAdminBoardInReplyMenu(ctx, `OTP Group format: ${state.tableOtpMode ? 'Table' : 'Normal'}`); });
 bot.hears(/^(?:🔒 Gate: ON|🔓 Gate: OFF)(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.joinCheckEnabled = !state.joinCheckEnabled; await dbPut('config/joinCheckEnabled', state.joinCheckEnabled); await showAdminBoardInReplyMenu(ctx, state.joinCheckEnabled ? 'Join Gate enabled.' : 'Join Gate disabled.'); });
 bot.hears(/^👤 Owner(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openOwnerManagerBoard(ctx, false); });
-bot.hears(/^📢 Main Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'main_grp' }); await sendCleanBoard(ctx, '📢 *MAIN GROUP BOARD*\n🟦 *Send Main Group link and Chat ID*', getAdminPanelAsMainKeyboard()); });
-bot.hears(/^📩 OTP Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'otp_grp' }); await sendCleanBoard(ctx, '📩 *OTP GROUP BOARD*\n🟩 *Send OTP Group link and Chat ID*', getAdminPanelAsMainKeyboard()); });
-bot.hears(/^📡 Range Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'rng_grp' }); await sendCleanBoard(ctx, '📡 *RANGE GROUP BOARD*\n🟦 *Send Range Group link and Chat ID*', getAdminPanelAsMainKeyboard()); });
-bot.hears(/^🏦 Withdraw Grp(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'wdr_grp' }); await sendCleanBoard(ctx, '🏦 *WITHDRAW GROUP BOARD*\n🟨 *Send Withdraw Group link and Chat ID*', getAdminPanelAsMainKeyboard()); });
-bot.hears(/^📣 Broadcast(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'bcast' }); await sendCleanBoard(ctx, '📣 *BROADCAST CARD BOARD*\n🟨 *Type the broadcast message card for all users*', getAdminPanelAsMainKeyboard()); });
+bot.hears(/^📢 Main Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'main_grp' }); await sendCleanBoard(ctx, '📢 *MAIN GROUP BOARD*\n🟦 *Send Main Group link and Chat ID*'); });
+bot.hears(/^📩 OTP Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'otp_grp' }); await sendCleanBoard(ctx, '📩 *OTP GROUP BOARD*\n🟩 *Send OTP Group link and Chat ID*'); });
+bot.hears(/^📡 Range Group(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'rng_grp' }); await sendCleanBoard(ctx, '📡 *RANGE GROUP BOARD*\n🟦 *Send Range Group link and Chat ID*'); });
+bot.hears(/^🏦 Withdraw Grp(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'wdr_grp' }); await sendCleanBoard(ctx, '🏦 *WITHDRAW GROUP BOARD*\n🟨 *Send Withdraw Group link and Chat ID*'); });
+bot.hears(/^📣 Broadcast(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (!isAnyAdmin(ctx.from.id)) return; state.adminWizard.set(ctx.from.id, { step: 'bcast' }); await sendCleanBoard(ctx, '📣 *BROADCAST CARD BOARD*\n🟨 *Type the broadcast message card for all users*'); });
 
 bot.hears(/^📊 Stats(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const uStats = getUserUsageCounts();
   const totalBal = Object.values(state.balances || {}).reduce((a, b) => a + Number(b || 0), 0).toFixed(2);
-  await sendCleanBoard(ctx, `🟦 *SYSTEM STATS BOARD*\n🟩 *Active Users:* *${uStats.activeUsers}*\n🟥 *Blocked Bot Users:* *${uStats.blockedUsers}*\n🟦 *Total Registered Users:* *${uStats.totalUsers}*\n🟪 *Saved Numbers:* *${state.numberHistory.length}*\n🟨 *Total OTPs:* *${state.otpStats.total}*\n🟧 *User Balances Sum:* *${state.rewardEnabled ? totalBal : 0}*`, getAdminPanelAsMainKeyboard());
+  await sendCleanBoard(ctx, `🟦 *SYSTEM STATS BOARD*\n🟩 *Active Users:* *${uStats.activeUsers}*\n🟥 *Blocked Bot Users:* *${uStats.blockedUsers}*\n🟦 *Total Registered Users:* *${uStats.totalUsers}*\n🟪 *Saved Numbers:* *${state.numberHistory.length}*\n🟨 *Total OTPs:* *${state.otpStats.total}*\n🟧 *User Balances Sum:* *${state.rewardEnabled ? totalBal : 0}*`);
 });
 
 bot.hears(/^🧪 Balance API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const data = await fetchPanelBalanceRaw(getActiveSyncPanelId());
-  await sendCleanBoard(ctx, `🧪 *PANEL STATUS BOARD*\n🟦 \`${JSON.stringify(data || { error: 'Panel API response unavailable' }, null, 2).slice(0, 1000)}\``, getAdminPanelAsMainKeyboard());
+  await sendCleanBoard(ctx, `🧪 *PANEL STATUS BOARD*\n🟦 \`${JSON.stringify(data || { error: 'Panel API response unavailable' }, null, 2).slice(0, 1000)}\``);
 });
 
 bot.hears(/^📡 Range API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   state.cachedRanges = null; state.cachedPanel2Grouped = null;
   const { items, debug } = await fetchActiveRangesWithDebug(getActiveSyncPanelId());
-  await sendCleanBoard(ctx, `📡 *ACTIVE RANGES (${items.length}) BOARD*\n🟨 *Debug:* \`${debug}\`\n🟪 \`${JSON.stringify(items.slice(0, 5), null, 2).slice(0, 900)}\``, getAdminPanelAsMainKeyboard());
+  await sendCleanBoard(ctx, `📡 *ACTIVE RANGES (${items.length}) BOARD*\n🟨 *Debug:* \`${debug}\`\n🟪 \`${JSON.stringify(items.slice(0, 5), null, 2).slice(0, 900)}\``);
 });
 
 bot.hears(/^📊 Num Status(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const st = await getPanelAndPoolNumberUsageStats();
-  await sendCleanBoard(ctx, `📊 *NUMBER USAGE STATUS*\n\n🟩 *Number Pool:*\n  • Total Numbers: *${st.customTotal}*\n  • Used: *${st.customUsed}*\n  • Unused (Ready): *${st.customUnused}*`, getAdminPanelAsMainKeyboard());
+  await sendCleanBoard(ctx, `📊 *NUMBER USAGE STATUS*\n\n🟩 *Number Pool:*\n  • Total Numbers: *${st.customTotal}*\n  • Used: *${st.customUsed}*\n  • Unused (Ready): *${st.customUnused}*`);
 });
 
 bot.hears(/^🔗 Endpoints(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const ep1 = getPanelEndpoints('panel1');
   const ep2 = getPanelEndpoints('panel2');
-  await sendCleanBoard(ctx, `🔗 *DUAL PANEL ENDPOINTS*\n\n🟦 *Panel 1 (IMS):*\n• Messages: ${ep1.messages || 'Not Set'}\n• Numbers: ${ep1.numbers || 'Not Set'}\n\n🟪 *Panel 2 (NXV SMS):*\n• Base URL: ${ep2.base || 'Not Set'}\n• Get Number: ${ep2.numbers || 'Not Set'}\n• Get OTP: ${ep2.getOtp || 'Not Set'}\n• Active Ranges: ${ep2.ranges || 'Not Set'}`, getAdminPanelAsMainKeyboard());
+  await sendCleanBoard(ctx, `🔗 *DUAL PANEL ENDPOINTS*\n\n🟦 *Panel 1 (IMS):*\n• Messages: ${ep1.messages || 'Not Set'}\n• Numbers: ${ep1.numbers || 'Not Set'}\n\n🟪 *Panel 2 (NXV SMS):*\n• Base URL: ${ep2.base || 'Not Set'}\n• Get Number: ${ep2.numbers || 'Not Set'}\n• Get OTP: ${ep2.getOtp || 'Not Set'}\n• Active Ranges: ${ep2.ranges || 'Not Set'}`);
 });
 
 bot.hears(/^🛡️ Info(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
-  await sendCleanBoard(ctx, `🛡️ *BOT INFO*\n\n• Main Group: ${state.mainGroupLink}\n• Owner: ${state.ownerContact}\n• Email: mnshiddik11@gmail.com`, getAdminPanelAsMainKeyboard());
+  await openInfoBoard(ctx, false);
 });
 
 async function commitAddedNumbers(ctx, wiz) {
@@ -3149,7 +3190,7 @@ bot.on('text', async (ctx) => {
       if (mode === 'wdr_grp') { state.withdrawGroupLink = parts[0]; await dbPut('config/withdrawGroupLink', state.withdrawGroupLink); if (parts[1]) { state.withdrawGroupId = parts[1]; await dbPut('config/withdrawGroupId', state.withdrawGroupId); } }
       return showAdminBoardInReplyMenu(ctx, 'Group settings updated.');
     }
-    if (mode === 'owner') { state.ownerContact = txt; await dbPut('config/ownerContact', txt); return showAdminBoardInReplyMenu(ctx, 'Owner contact updated.'); }
+    if (mode === 'owner') { state.ownerContact = txt; await dbPut('config/ownerContact', txt); return openOwnerManagerBoard(ctx, false); }
     if (mode === 'bcast') {
       let sent = 0;
       const newlyBlocked = new Set();
@@ -3191,17 +3232,29 @@ http.createServer(async (req, res) => {
     return;
   }
   if (reqPath === '/api/leaderboard') {
-    const uStats = getUserUsageCounts();
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
-    res.end(JSON.stringify({
-      totalOtps: Number(state.otpStats.total || 0),
-      activeUsers: uStats.activeUsers,
-      leaderboard: getLeaderboardRows(25)
-    }));
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+    try {
+      const uStats = getUserUsageCounts();
+      const rows = getLeaderboardRows(25);
+      res.end(JSON.stringify({
+        ok: true,
+        totalOtps: Number(state.otpStats?.total || 0),
+        activeUsers: uStats.activeUsers,
+        leaderboard: rows
+      }));
+    } catch (err) {
+      res.end(JSON.stringify({
+        ok: true,
+        fallback: true,
+        totalOtps: Number(state.otpStats?.total || 0),
+        activeUsers: 0,
+        leaderboard: []
+      }));
+    }
     return;
   }
   if (reqPath === '/leaderboard') {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(renderLeaderboardMiniAppHtml());
     return;
   }
