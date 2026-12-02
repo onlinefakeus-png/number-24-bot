@@ -9,6 +9,8 @@ const PORT = Number(process.env.PORT || 10000);
 const SELF_URL = String(process.env.RENDER_EXTERNAL_URL || '').trim();
 
 const MAIN_ADMIN_ID = Number(process.env.MAIN_ADMIN_ID || 8771921458);
+const DEFAULT_OWNER_TAG = String(process.env.OWNER_CONTACT || '@Owener07621').trim();
+
 const IMS_DEFAULT_URL = String(process.env.IMS_BASE_URL || 'https://imssms.org/api/v1').trim().replace(/\/+$/, '');
 const IMS_DEFAULT_KEY = String(process.env.IMS_API_TOKEN || process.env.IMS_API_KEY || '').trim();
 const LAMIX_DEFAULT_URL = String(process.env.LAMIX_BASE_URL || '').trim().replace(/\/+$/, '');
@@ -40,8 +42,29 @@ const DIAL_TO_ISO = [
   ['7', 'RU'], ['1', 'US']
 ];
 
+const ADMIN_REPLY_BUTTONS = new Set([
+  '⚙️ ADMIN PANEL',
+  '🟦 IMS PANEL',
+  '🟩 LAMIX PANEL',
+  '🟢 API: ON',
+  '🔴 API: OFF',
+  '🔢 RANGE: ON',
+  '🔢 RANGE: OFF',
+  '💰 REWARD: ON',
+  '⚪ REWARD: OFF',
+  '🔔 ALERT: ON',
+  '🔕 ALERT: OFF',
+  '👥 USERS',
+  '📣 BROADCAST',
+  '📢 MAIN GROUP',
+  '📩 OTP GROUP',
+  '🧪 TEST OTP',
+  '📈 STATS',
+  '⬅️ MAIN MENU'
+]);
+
 const state = {
-  activePanel: 'ims', // 'ims' | 'lamix'
+  activePanel: 'ims',
   apiEnabled: true,
   rangeEnabled: true,
   rewardEnabled: true,
@@ -59,7 +82,7 @@ const state = {
   mainGroupId: process.env.MAIN_GROUP_ID || '',
   otpGroupLink: process.env.OTP_GROUP_LINK || 'https://t.me/nhbdofficial',
   otpGroupId: process.env.OTP_GROUP_ID || '',
-  ownerContact: process.env.OWNER_CONTACT || '@noobxvau',
+  ownerContact: DEFAULT_OWNER_TAG,
   extraAdmins: [],
   verifiedUsers: {},
   otpReward: 0.55,
@@ -67,14 +90,14 @@ const state = {
   users: [],
   blockedUsers: [],
   balances: {},
-  numberPool: [], // { id, panel, service, countryKey, countryName, countryIso, countryLabel, flag, phone, range, used }
+  numberPool: [],
   numberHistory: [],
   otpStats: { total: 0, byCountry: {} },
-  sessions: new Map(), // userId -> active session object
-  wizard: new Map(), // adminId -> { step, panel, service, country }
-  waitingRange: new Map(), // userId -> service
-  waitingSupport: new Set(), // userId
-  pendingSync: new Map(), // countryKey -> { panel, countryKey, countryName, countryIso, countryLabel, flag, phones: [] }
+  sessions: new Map(),
+  wizard: new Map(),
+  waitingRange: new Map(),
+  waitingSupport: new Set(),
+  pendingSync: new Map(),
   lastBoardMsg: new Map(),
   cache: {
     ims: { items: null, ts: 0 },
@@ -226,7 +249,6 @@ function maskPhone(rawPhone) {
   return `${d.slice(0, 2)}***`;
 }
 
-// --- Firebase Helpers ---
 function encodeDbPath(dbPath) {
   return String(dbPath || '')
     .split('/')
@@ -259,7 +281,6 @@ async function dbPut(dbPath, data) {
   }
 }
 
-// --- Admin & User Helpers ---
 function getAdminIds() {
   const extra = Array.isArray(state.extraAdmins)
     ? state.extraAdmins.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0 && n !== MAIN_ADMIN_ID)
@@ -387,7 +408,6 @@ async function renderBoard(ctx, text, markup = null, preferEdit = false) {
   return sent;
 }
 
-// --- Panel API Layer (IMS & Lamix) ---
 function getCandidateUrls(panel, type) {
   const cfg = getPanelConfig(panel);
   if (!cfg.baseUrl) return [];
@@ -562,7 +582,6 @@ async function fetchOtpForPhone(panel, phone) {
   return null;
 }
 
-// --- Number Assignment & OTP Delivery ---
 function pickAvailableNumber(service, range = '', countryKey = '') {
   const srvLower = String(service || 'Telegram').trim().toLowerCase();
   const rngLower = String(range || '').trim().toLowerCase();
@@ -806,7 +825,6 @@ async function pollOtpLoop() {
 
 setInterval(pollOtpLoop, OTP_POLL_INTERVAL_MS);
 
-// --- Menus ---
 async function openServiceSelection(ctx, preferEdit = false) {
   const services = [...new Set((state.numberPool || []).filter((x) => x && !x.used && x.service).map((x) => String(x.service).trim()))];
   if (!services.length) {
@@ -895,6 +913,7 @@ async function openAdminHome(ctx, note = '') {
   const text =
     (note ? `✅ *${note}*\n\n` : '') +
     `🛡️ *ADMIN CONTROL PANEL*\n` +
+    `• *Owner:* \`${state.ownerContact || DEFAULT_OWNER_TAG}\`\n` +
     `• *Active Panel:* *${getPanelLabel(state.activePanel)}*\n` +
     `• *IMS:* \`${imsCfg.baseUrl || 'Not Set'}\` (${maskKey(imsCfg.apiKey)})\n` +
     `• *Lamix:* \`${lamixCfg.baseUrl || 'Not Set'}\` (${maskKey(lamixCfg.apiKey)})\n` +
@@ -903,11 +922,15 @@ async function openAdminHome(ctx, note = '') {
   return renderBoard(ctx, text, getAdminKeyboard(), false);
 }
 
-// --- Commands & Actions ---
 bot.start(async (ctx) => {
   if (isBlocked(ctx.from.id) && !isAdmin(ctx.from.id)) return;
   await ensureUser(ctx.from.id);
-  await renderBoard(ctx, `🟩 *WELCOME*\n🟦 *Choose an option from the menu below.*`, getUserKeyboard(isAdmin(ctx.from.id)), false);
+  await renderBoard(
+    ctx,
+    `🟩 *WELCOME*\n🟦 *Owner:* \`${state.ownerContact || DEFAULT_OWNER_TAG}\`\n🟦 *Choose an option from the menu below.*`,
+    getUserKeyboard(isAdmin(ctx.from.id)),
+    false
+  );
 });
 
 bot.command('getnumber', async (ctx) => {
@@ -997,10 +1020,9 @@ bot.hears('📞 MY NUMBERS', async (ctx) => {
 bot.hears('💬 SUPPORT', async (ctx) => {
   await ensureUser(ctx.from.id);
   state.waitingSupport.add(ctx.from.id);
-  await renderBoard(ctx, `💬 *SUPPORT*\n🟩 *Type your message and send it to admin.*`);
+  await renderBoard(ctx, `💬 *SUPPORT*\n• *Owner:* \`${state.ownerContact || DEFAULT_OWNER_TAG}\`\n🟩 *Type your message and send it to admin.*`);
 });
 
-// --- Admin Actions ---
 bot.hears('⚙️ ADMIN PANEL', async (ctx) => { if (isAdmin(ctx.from.id)) await openAdminHome(ctx); });
 bot.action('adm_home', async (ctx) => { if (!isAdmin(ctx.from.id)) return; await safeAnswer(ctx); await openAdminHome(ctx); });
 bot.hears('⬅️ MAIN MENU', async (ctx) => {
@@ -1213,12 +1235,15 @@ bot.hears('📈 STATS', async (ctx) => {
   );
 });
 
-// --- Text Input Handler ---
-bot.on('text', async (ctx) => {
-  const uid = ctx.from.id;
+bot.on('text', async (ctx, next) => {
+  const uid = ctx.from?.id;
   if (isBlocked(uid) && !isAdmin(uid)) return;
   await ensureUser(uid);
   const text = String(ctx.message.text || '').trim();
+
+  if (isAdmin(uid) && ADMIN_REPLY_BUTTONS.has(text) && !state.wizard.has(uid)) {
+    return next();
+  }
 
   if (state.waitingRange.has(uid)) {
     const srv = state.waitingRange.get(uid);
@@ -1341,9 +1366,10 @@ bot.on('text', async (ctx) => {
     await safeSend(MAIN_ADMIN_ID, `📩 *SUPPORT MESSAGE*\n• *From:* \`${uid}\`\n• *Message:* ${text}`);
     return renderBoard(ctx, `✅ *Support message sent.*`);
   }
+
+  return next();
 });
 
-// --- Keep-Alive HTTP Server ---
 http
   .createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -1357,7 +1383,6 @@ if (SELF_URL) {
   }, 4 * 60 * 1000);
 }
 
-// --- Boot & Restore From Firebase ---
 (async () => {
   if (FIREBASE_DB_URL) {
     const [
@@ -1380,6 +1405,7 @@ if (SELF_URL) {
       otpGroupIdDb,
       mainGroupLinkDb,
       mainGroupIdDb,
+      ownerDb,
       sessionsDb
     ] = await Promise.all([
       dbGet('config/activePanel'),
@@ -1401,6 +1427,7 @@ if (SELF_URL) {
       dbGet('config/otpGroupId'),
       dbGet('config/mainGroupLink'),
       dbGet('config/mainGroupId'),
+      dbGet('config/ownerContact'),
       dbGet('sessions')
     ]);
 
@@ -1425,6 +1452,7 @@ if (SELF_URL) {
     if (otpGroupIdDb) state.otpGroupId = String(otpGroupIdDb);
     if (mainGroupLinkDb) state.mainGroupLink = String(mainGroupLinkDb);
     if (mainGroupIdDb) state.mainGroupId = String(mainGroupIdDb);
+    if (ownerDb) state.ownerContact = String(ownerDb).trim() || DEFAULT_OWNER_TAG;
 
     if (sessionsDb && typeof sessionsDb === 'object') {
       const cutoff = Date.now() - 24 * 60 * 60 * 1000;
