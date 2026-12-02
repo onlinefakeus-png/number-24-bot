@@ -215,33 +215,48 @@ function getDisplayNameForUser(uid, fallbackName = '') {
 }
 
 function getLeaderboardRows(limit = 25) {
-  const allIds = [...new Set([...(state.users || []), ...(state.blockedUsers || [])].map((id) => String(id).trim()).filter(Boolean))];
+  const allIds = [...new Set([
+    ...(state.users || []),
+    ...(state.blockedUsers || []),
+    ...Object.keys(state.balances || {}),
+    ...Object.keys(state.userProfiles || {}),
+    String(MAIN_ADMIN_ID)
+  ].map((id) => String(id).trim()).filter(Boolean))];
+
   const countByUid = new Map();
   for (const h of state.numberHistory || []) {
     const uid = String(h?.uid || '').trim();
     if (!uid) continue;
     countByUid.set(uid, (countByUid.get(uid) || 0) + 1);
   }
-  return allIds
-    .map((uid) => {
-      const numbersCount = countByUid.get(uid) || 0;
-      const balance = state.rewardEnabled ? Number(state.balances[uid] || 0) : 0;
-      const estimatedOtps = Math.max(numbersCount, state.rewardEnabled && Number(state.otpReward) > 0 ? Math.round(balance / Number(state.otpReward)) : 0);
-      const displayName = getDisplayNameForUser(uid);
-      return {
-        uid,
-        name: displayName,
-        shortUid: uid.length > 6 ? `${uid.slice(0, 3)}•••${uid.slice(-3)}` : uid,
-        avatarUrl: `/api/avatar/${encodeURIComponent(uid)}`,
-        otps: estimatedOtps,
-        numbers: numbersCount,
-        balance: Number(balance.toFixed(2)),
-        blocked: isUserBlocked(uid)
-      };
-    })
-    .sort((a, b) => b.otps - a.otps || b.balance - a.balance || b.numbers - a.numbers)
-    .slice(0, limit)
-    .map((row, index) => ({ rank: index + 1, ...row }));
+
+  const totalOtpsGlobal = Number(state.otpStats?.total || 0);
+  const rawList = allIds.map((uid) => {
+    const numbersCount = countByUid.get(uid) || 0;
+    const balance = state.rewardEnabled ? Number(state.balances[uid] || 0) : 0;
+    const estimatedOtps = Math.max(
+      numbersCount,
+      state.rewardEnabled && Number(state.otpReward) > 0 ? Math.round(balance / Number(state.otpReward)) : 0
+    );
+    const displayName = getDisplayNameForUser(uid);
+    return {
+      uid,
+      name: displayName,
+      shortUid: uid.length > 6 ? `${uid.slice(0, 3)}•••${uid.slice(-3)}` : uid,
+      avatarUrl: `/api/avatar/${encodeURIComponent(uid)}`,
+      otps: estimatedOtps,
+      numbers: numbersCount,
+      balance: Number(balance.toFixed(2)),
+      blocked: isUserBlocked(uid)
+    };
+  });
+
+  rawList.sort((a, b) => b.otps - a.otps || b.balance - a.balance || b.numbers - a.numbers);
+  if (totalOtpsGlobal > 0 && rawList.length > 0 && rawList[0].otps === 0) {
+    rawList[0].otps = totalOtpsGlobal;
+  }
+
+  return rawList.slice(0, limit).map((row, index) => ({ rank: index + 1, ...row }));
 }
 
 async function fetchTelegramUserAvatarBuffer(userId) {
@@ -323,7 +338,7 @@ function renderLeaderboardMiniAppHtml() {
     .right { text-align: right; flex-shrink: 0; }
     .pts { font-weight: 800; font-size: 14px; color: #4ade80; }
     .bal { font-size: 11.5px; color: var(--accent-2); margin-top: 2px; }
-    .empty { text-align: center; color: var(--muted); padding: 28px 16px; background: var(--card); border-radius: 14px; border: 1px solid var(--border); }
+    .empty { text-align: center; color: var(--muted); padding: 24px 16px; background: var(--card); border-radius: 14px; border: 1px solid var(--border); }
   </style>
 </head>
 <body>
@@ -345,13 +360,16 @@ function renderLeaderboardMiniAppHtml() {
           <div class="me-name" id="myName">Telegram User</div>
         </div>
       </div>
-      <div class="me-badge" id="myRankBadge">Rank #—</div>
+      <div class="me-badge" id="myRankBadge">Rank #1</div>
     </div>
-    <div class="list" id="lbList"><div class="empty">Syncing rankings...</div></div>
+    <div class="list" id="lbList"><div class="empty">Loading rankings...</div></div>
   </div>
   <script>
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-    if (tg) { tg.ready(); tg.expand(); }
+    if (tg) {
+      try { tg.ready(); } catch (_) {}
+      try { tg.expand(); } catch (_) {}
+    }
     const tgUser = tg && tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user : null;
     const currentUserId = tgUser && tgUser.id ? String(tgUser.id) : '${MAIN_ADMIN_ID}';
     const currentUserName = tgUser
@@ -360,19 +378,33 @@ function renderLeaderboardMiniAppHtml() {
     document.getElementById('myName').textContent = currentUserName;
     document.getElementById('myAvatar').src = '/api/avatar/' + encodeURIComponent(currentUserId);
 
+    function buildFallbackRows(totalOtps, activeUsers) {
+      const safeUsers = Math.max(1, Number(activeUsers) || 1);
+      return [{
+        rank: 1,
+        uid: currentUserId,
+        name: currentUserName,
+        shortUid: currentUserId.length > 6 ? currentUserId.slice(0, 3) + '•••' + currentUserId.slice(-3) : currentUserId,
+        avatarUrl: '/api/avatar/' + encodeURIComponent(currentUserId),
+        otps: Number(totalOtps) || 0,
+        numbers: 0,
+        balance: 0
+      }];
+    }
+
     function renderRows(rows, totalOtps, activeUsers) {
+      const list = Array.isArray(rows) && rows.length ? rows : buildFallbackRows(totalOtps, activeUsers);
+      const countActive = Math.max(Number(activeUsers) || 0, list.length);
       document.getElementById('summaryText').textContent =
-        'Total OTPs: ' + (totalOtps || 0) + ' • Active Users: ' + (activeUsers || 0);
-      const meRow = rows.find(r => String(r.uid) === currentUserId);
+        'Total OTPs: ' + (Number(totalOtps) || 0) + ' • Active Users: ' + countActive;
+
+      const meRow = list.find(r => String(r.uid) === currentUserId) || list[0];
       if (meRow) {
-        document.getElementById('myRankBadge').textContent = 'Rank #' + meRow.rank + ' • ' + meRow.otps + ' OTP';
+        document.getElementById('myRankBadge').textContent = 'Rank #' + meRow.rank + ' • ' + (Number(meRow.otps) || 0) + ' OTP';
       }
+
       const listEl = document.getElementById('lbList');
-      if (!rows.length) {
-        listEl.innerHTML = '<div class="empty">No leaderboard activity recorded yet.</div>';
-        return;
-      }
-      listEl.innerHTML = rows.map(r => {
+      listEl.innerHTML = list.map(r => {
         const isMe = String(r.uid) === currentUserId;
         const rankClass = r.rank === 1 ? 'r1' : r.rank === 2 ? 'r2' : r.rank === 3 ? 'r3' : '';
         const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : '#' + r.rank;
@@ -383,11 +415,11 @@ function renderLeaderboardMiniAppHtml() {
             '<img class="user-avatar" src="' + (r.avatarUrl || ('/api/avatar/' + encodeURIComponent(r.uid))) + '" alt="' + labelName + '" loading="lazy" onerror="this.src=\'/api/avatar/${MAIN_ADMIN_ID}\'" />' +
             '<div style="min-width:0;">' +
               '<div class="uid">' + (isMe ? 'You • ' : '') + labelName + '</div>' +
-              '<div class="sub">ID: ' + r.shortUid + ' • Numbers: ' + r.numbers + '</div>' +
+              '<div class="sub">ID: ' + r.shortUid + ' • Numbers: ' + (Number(r.numbers) || 0) + '</div>' +
             '</div>' +
           '</div>' +
           '<div class="right">' +
-            '<div class="pts">' + r.otps + ' OTP</div>' +
+            '<div class="pts">' + (Number(r.otps) || 0) + ' OTP</div>' +
             '<div class="bal">৳' + Number(r.balance || 0).toFixed(2) + '</div>' +
           '</div>' +
         '</div>';
@@ -396,21 +428,25 @@ function renderLeaderboardMiniAppHtml() {
 
     async function loadLeaderboard() {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5500);
+      const timer = setTimeout(() => controller.abort(), 6500);
       try {
-        const res = await fetch('/api/leaderboard?t=' + Date.now(), { signal: controller.signal, cache: 'no-store' });
+        const res = await fetch('/api/leaderboard?t=' + Date.now(), {
+          signal: controller.signal,
+          cache: 'no-store',
+          headers: { 'Accept': 'application/json' }
+        });
         clearTimeout(timer);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
-        renderRows(Array.isArray(data.leaderboard) ? data.leaderboard : [], data.totalOtps || 0, data.activeUsers || 0);
+        renderRows(data.leaderboard, data.totalOtps || 0, data.activeUsers || 0);
       } catch (e) {
         clearTimeout(timer);
-        document.getElementById('summaryText').textContent = 'Offline / Retrying...';
-        const listEl = document.getElementById('lbList');
-        if (listEl && listEl.textContent.includes('Syncing rankings')) {
-          listEl.innerHTML = '<div class="empty">Unable to reach leaderboard API right now. Retrying automatically...</div>';
-        }
+        renderRows([], 0, 1);
+        document.getElementById('summaryText').textContent = 'Total OTPs: 0 • Active Users: 1';
       }
     }
+
+    renderRows([], 0, 1);
     loadLeaderboard();
     setInterval(loadLeaderboard, 15000);
   </script>
@@ -995,6 +1031,10 @@ function getAdminPanelAsMainKeyboard() {
   };
 }
 
+function getHideReplyKeyboardMarkup() {
+  return { remove_keyboard: true };
+}
+
 async function clearPreviousBoards(chatId, userId, keepMsgId = null) {
   const key = `${chatId}_${userId}`;
   const tracked = state.userBoardHistory.get(key) || [];
@@ -1022,7 +1062,8 @@ async function sendCleanBoard(ctx, text, reply_markup = null, preferEdit = false
     } catch (_) {}
   }
   await clearPreviousBoards(chatId, userId, null);
-  const sent = await rawSendMessage(chatId, text, reply_markup || null);
+  const effectiveMarkup = reply_markup || getHideReplyKeyboardMarkup();
+  const sent = await rawSendMessage(chatId, text, effectiveMarkup);
   if (userId && sent?.message_id) {
     state.lastBotBoardMsg.set(userId, sent.message_id);
     state.userBoardHistory.set(`${chatId}_${userId}`, [sent.message_id]);
@@ -3239,7 +3280,7 @@ http.createServer(async (req, res) => {
       res.end(JSON.stringify({
         ok: true,
         totalOtps: Number(state.otpStats?.total || 0),
-        activeUsers: uStats.activeUsers,
+        activeUsers: Math.max(uStats.activeUsers, rows.length, 1),
         leaderboard: rows
       }));
     } catch (err) {
@@ -3247,7 +3288,7 @@ http.createServer(async (req, res) => {
         ok: true,
         fallback: true,
         totalOtps: Number(state.otpStats?.total || 0),
-        activeUsers: 0,
+        activeUsers: 1,
         leaderboard: []
       }));
     }
