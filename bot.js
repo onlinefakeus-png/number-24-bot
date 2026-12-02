@@ -152,6 +152,7 @@ const state = {
   ownerContact: '@noobxvau',
   extraAdmins: [],
   userProfiles: {},
+  userOtpCounts: {},
   verifiedUsers: {},
   otpReward: 0.55,
   referReward: 0.2,
@@ -220,6 +221,7 @@ function getLeaderboardRows(limit = 25) {
     ...(state.blockedUsers || []),
     ...Object.keys(state.balances || {}),
     ...Object.keys(state.userProfiles || {}),
+    ...Object.keys(state.userOtpCounts || {}),
     String(MAIN_ADMIN_ID)
   ].map((id) => String(id).trim()).filter(Boolean))];
 
@@ -230,40 +232,47 @@ function getLeaderboardRows(limit = 25) {
     countByUid.set(uid, (countByUid.get(uid) || 0) + 1);
   }
 
-  const totalOtpsGlobal = Number(state.otpStats?.total || 0);
   const rawList = allIds.map((uid) => {
     const numbersCount = countByUid.get(uid) || 0;
     const balance = state.rewardEnabled ? Number(state.balances[uid] || 0) : 0;
-    const estimatedOtps = Math.max(
-      numbersCount,
-      state.rewardEnabled && Number(state.otpReward) > 0 ? Math.round(balance / Number(state.otpReward)) : 0
-    );
+    const receivedOtps = Number(state.userOtpCounts?.[uid] || 0);
     const displayName = getDisplayNameForUser(uid);
     return {
       uid,
       name: displayName,
       shortUid: uid.length > 6 ? `${uid.slice(0, 3)}•••${uid.slice(-3)}` : uid,
       avatarUrl: `/api/avatar/${encodeURIComponent(uid)}`,
-      otps: estimatedOtps,
+      otps: receivedOtps,
       numbers: numbersCount,
       balance: Number(balance.toFixed(2)),
       blocked: isUserBlocked(uid)
     };
   });
 
-  rawList.sort((a, b) => b.otps - a.otps || b.balance - a.balance || b.numbers - a.numbers);
-  if (totalOtpsGlobal > 0 && rawList.length > 0 && rawList[0].otps === 0) {
-    rawList[0].otps = totalOtpsGlobal;
-  }
+  rawList.sort((a, b) => b.otps - a.otps || b.numbers - a.numbers || b.balance - a.balance);
 
   return rawList.slice(0, limit).map((row, index) => ({ rank: index + 1, ...row }));
+}
+
+function createFallbackAvatarSvg(userId) {
+  const idStr = String(userId || '').trim();
+  const label = getDisplayNameForUser(idStr).replace(/^@/, '').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'TG';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#16a34a"/><stop offset="100%" stop-color="#0284c7"/></linearGradient></defs><rect width="96" height="96" rx="48" fill="url(#g)"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="34" font-weight="bold">${label}</text></svg>`;
+}
+
+function detectImageMimeType(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return 'image/jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+  if (buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46) return 'image/webp';
+  return 'image/jpeg';
 }
 
 async function fetchTelegramUserAvatarBuffer(userId) {
   const uid = String(userId || '').replace(/[^\d]/g, '');
   if (!uid) return null;
   const cached = avatarCache.get(uid);
-  if (cached && Date.now() - cached.ts < 60 * 60 * 1000) return cached.buf;
+  if (cached && Date.now() - cached.ts < 30 * 60 * 1000) return cached.buf;
   try {
     const photosRes = await bot.telegram.callApi('getUserProfilePhotos', { user_id: Number(uid), limit: 1 });
     const sizes = photosRes?.photos?.[0];
@@ -278,7 +287,7 @@ async function fetchTelegramUserAvatarBuffer(userId) {
       return null;
     }
     const fileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileRes.file_path}`;
-    const imgResp = await httpClient.get(fileUrl, { responseType: 'arraybuffer', timeout: 2500 });
+    const imgResp = await httpClient.get(fileUrl, { responseType: 'arraybuffer', timeout: 4000 });
     const buf = Buffer.from(imgResp.data);
     avatarCache.set(uid, { buf, ts: Date.now() });
     return buf;
@@ -315,7 +324,8 @@ function renderLeaderboardMiniAppHtml() {
     .container { max-width: 520px; margin: 0 auto; }
     .header { background: linear-gradient(135deg, #16a34a 0%, #0284c7 100%); border-radius: 18px; padding: 18px; margin-bottom: 14px; box-shadow: 0 10px 25px rgba(2, 132, 199, 0.22); }
     .header-top { display: flex; align-items: center; gap: 12px; }
-    .avatar-circle { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 16px; background: rgba(15,23,42,0.45); border: 2px solid rgba(255,255,255,0.85); color: #fff; flex-shrink: 0; }
+    .avatar-circle { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 16px; background: rgba(15,23,42,0.45); border: 2px solid rgba(255,255,255,0.85); color: #fff; flex-shrink: 0; overflow: hidden; }
+    .avatar-img { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; border: 2px solid rgba(148, 163, 184, 0.35); background: #0f172a; flex-shrink: 0; }
     .header h1 { font-size: 19px; font-weight: 800; }
     .header p { font-size: 12.5px; opacity: 0.94; margin-top: 3px; }
     .me-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
@@ -351,7 +361,7 @@ function renderLeaderboardMiniAppHtml() {
     </div>
     <div class="me-card">
       <div class="me-left">
-        <div class="avatar-circle" id="myInitials">TG</div>
+        <img class="avatar-img" id="myAvatar" src="/api/avatar/${MAIN_ADMIN_ID}" alt="Profile" />
         <div style="min-width:0;">
           <div class="me-title">YOUR TELEGRAM PROFILE</div>
           <div class="me-name" id="myName">Telegram User</div>
@@ -374,7 +384,12 @@ function renderLeaderboardMiniAppHtml() {
       : 'Telegram User';
 
     document.getElementById('myName').textContent = currentUserName;
-    document.getElementById('myInitials').textContent = (currentUserName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) || 'TG').toUpperCase();
+    const myAvatarEl = document.getElementById('myAvatar');
+    myAvatarEl.src = '/api/avatar/' + encodeURIComponent(currentUserId) + '?t=' + Date.now();
+    myAvatarEl.onerror = function () {
+      this.onerror = null;
+      this.src = '/api/avatar/' + encodeURIComponent(currentUserId);
+    };
 
     function buildFallbackRows(totalOtps, activeUsers) {
       return [{
@@ -382,7 +397,8 @@ function renderLeaderboardMiniAppHtml() {
         uid: currentUserId,
         name: currentUserName,
         shortUid: currentUserId.length > 6 ? currentUserId.slice(0, 3) + '•••' + currentUserId.slice(-3) : currentUserId,
-        otps: Number(totalOtps) || 0,
+        avatarUrl: '/api/avatar/' + encodeURIComponent(currentUserId),
+        otps: 0,
         numbers: 0,
         balance: 0
       }];
@@ -405,9 +421,11 @@ function renderLeaderboardMiniAppHtml() {
         const rankClass = r.rank === 1 ? 'r1' : r.rank === 2 ? 'r2' : r.rank === 3 ? 'r3' : '';
         const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : '#' + r.rank;
         const labelName = r.name || r.shortUid;
+        const avSrc = r.avatarUrl || ('/api/avatar/' + encodeURIComponent(r.uid));
         return '<div class="row ' + (isMe ? 'me' : '') + '">' +
           '<div class="left">' +
             '<div class="rank ' + rankClass + '">' + medal + '</div>' +
+            '<img class="avatar-img" src="' + avSrc + '" alt="Avatar" loading="lazy" />' +
             '<div style="min-width:0;">' +
               '<div class="uid">' + (isMe ? 'You • ' : '') + labelName + '</div>' +
               '<div class="sub">ID: ' + r.shortUid + ' • Numbers: ' + (Number(r.numbers) || 0) + '</div>' +
@@ -864,6 +882,7 @@ async function registerUser(userId, fromObj = null) {
   let dirty = false;
   if (!state.users.includes(idStr)) { state.users.push(idStr); dirty = true; }
   if (state.balances[idStr] === undefined) { state.balances[idStr] = 0; await dbPut(`balances/${idStr}`, 0); }
+  if (state.userOtpCounts[idStr] === undefined) { state.userOtpCounts[idStr] = 0; await dbPut(`stats/userOtps/${idStr}`, 0); }
   if (fromObj && typeof fromObj === 'object') {
     const prof = {
       first_name: String(fromObj.first_name || '').trim(),
@@ -1792,13 +1811,20 @@ async function requestOtpFromPanel(orderId, phone, panelId = 'panel1') {
   return null;
 }
 
-async function recordTraffic(phone) {
+async function recordTraffic(phone, uid = null) {
   const info = resolveCountryInfo(phone);
   const cur = state.otpStats.byCountry[info.key] || { label: info.label, count: 0 };
   cur.count = Number(cur.count || 0) + 1;
   state.otpStats.byCountry[info.key] = cur;
   state.otpStats.total = Number(state.otpStats.total || 0) + 1;
   await dbPut('stats/otps', state.otpStats);
+
+  if (uid !== null && uid !== undefined && String(uid).trim() !== '') {
+    const idStr = String(uid).trim();
+    const nextUserOtps = Number(state.userOtpCounts[idStr] || 0) + 1;
+    state.userOtpCounts[idStr] = nextUserOtps;
+    await dbPut(`stats/userOtps/${idStr}`, nextUserOtps);
+  }
 }
 
 async function deliverOtpToUserAndGroup(uid, item, rawOtp, options = {}) {
@@ -2335,7 +2361,7 @@ async function pollActiveSessionsForOtp() {
           const dedupeKey = `${String(entry.phone || '').replace(/[^\d]/g, '')}__${String(otp).trim()}`;
           if (!deliveredOtpKeys.has(dedupeKey)) {
             deliveredOtpKeys.add(dedupeKey);
-            await recordTraffic(entry.phone);
+            await recordTraffic(entry.phone, uid);
             if (state.rewardEnabled && Number(state.otpReward) > 0) {
               const nextBal = Number((Number(state.balances[String(uid)] || 0) + Number(state.otpReward)).toFixed(2));
               state.balances[String(uid)] = nextBal;
@@ -3253,10 +3279,14 @@ http.createServer(async (req, res) => {
   const avatarMatch = reqPath.match(/^\/api\/avatar\/(\d+)$/);
   if (avatarMatch) {
     const targetId = avatarMatch[1];
-    const initials = String(getDisplayNameForUser(targetId)).slice(0, 2).toUpperCase() || 'U';
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" rx="40" fill="#1e293b"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#38bdf8" font-family="Arial,sans-serif" font-size="28" font-weight="bold">${initials}</text></svg>`;
-    res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=600' });
-    res.end(svg);
+    const photoBuf = await fetchTelegramUserAvatarBuffer(targetId);
+    if (photoBuf && Buffer.isBuffer(photoBuf) && photoBuf.length > 0) {
+      res.writeHead(200, { 'Content-Type': detectImageMimeType(photoBuf), 'Cache-Control': 'public, max-age=1800' });
+      res.end(photoBuf);
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=600' });
+    res.end(createFallbackAvatarSvg(targetId));
     return;
   }
   if (reqPath === '/api/leaderboard') {
@@ -3293,8 +3323,8 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
 
 (async () => {
   if (FIREBASE_DB_URL) {
-    const [u, blk, profs, b, st, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, p2SyncedDb, customPool, en, rngEn, rewEn, notifEn, tblMode, jc, mLink, mId, oLink, oId, rLink, rId, wLink, wId, own, extraAdminsDb, vUsers, savedSessionsDb, lbUrlDb, menuLblDb, fakeCfgDb, otpRewDb, refRewDb, minWDb] = await Promise.all([
-      dbGet('users/list'), dbGet('users/blocked'), dbGet('users/profiles'), dbGet('balances'), dbGet('stats/otps'), dbGet('history/numbers'),
+    const [u, blk, profs, b, st, userOtpsDb, hist, activePanelDb, baseUrlDb, key, p2UrlDb, p2KeyDb, p2SyncedDb, customPool, en, rngEn, rewEn, notifEn, tblMode, jc, mLink, mId, oLink, oId, rLink, rId, wLink, wId, own, extraAdminsDb, vUsers, savedSessionsDb, lbUrlDb, menuLblDb, fakeCfgDb, otpRewDb, refRewDb, minWDb] = await Promise.all([
+      dbGet('users/list'), dbGet('users/blocked'), dbGet('users/profiles'), dbGet('balances'), dbGet('stats/otps'), dbGet('stats/userOtps'), dbGet('history/numbers'),
       dbGet('config/activeSyncPanel'), dbGet('config/baseUrl'), dbGet('config/apiKey'), dbGet('config/panel2Url'),
       dbGet('config/panel2Key'), dbGet('config/panel2SyncedRanges'), dbGet('customNumbers/list'), dbGet('config/apiUrlEnabled'),
       dbGet('config/rangeEnabled'), dbGet('config/rewardEnabled'), dbGet('config/newNumberNotify'), dbGet('config/tableOtpMode'),
@@ -3309,6 +3339,13 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4
     if (profs && typeof profs === 'object') state.userProfiles = profs;
     if (b && typeof b === 'object') state.balances = b;
     if (st && typeof st === 'object') state.otpStats = { total: Number(st.total || 0), byCountry: st.byCountry || st.byRange || {} };
+    if (userOtpsDb && typeof userOtpsDb === 'object') {
+      const normalizedUserOtps = {};
+      for (const [k, v] of Object.entries(userOtpsDb)) {
+        normalizedUserOtps[String(k).trim()] = Math.max(0, Number(v) || 0);
+      }
+      state.userOtpCounts = normalizedUserOtps;
+    }
     if (Array.isArray(hist)) state.numberHistory = hist;
     if (activePanelDb) state.activeSyncPanel = normalizePanelId(activePanelDb);
     if (baseUrlDb) state.baseUrl = String(baseUrlDb).trim();
