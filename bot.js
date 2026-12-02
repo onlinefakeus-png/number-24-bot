@@ -278,7 +278,7 @@ async function fetchTelegramUserAvatarBuffer(userId) {
       return null;
     }
     const fileUrl = `https://api.telegram.org/file/bot${BOT_TOKEN}/${fileRes.file_path}`;
-    const imgResp = await httpClient.get(fileUrl, { responseType: 'arraybuffer', timeout: 3500 });
+    const imgResp = await httpClient.get(fileUrl, { responseType: 'arraybuffer', timeout: 2500 });
     const buf = Buffer.from(imgResp.data);
     avatarCache.set(uid, { buf, ts: Date.now() });
     return buf;
@@ -315,12 +315,11 @@ function renderLeaderboardMiniAppHtml() {
     .container { max-width: 520px; margin: 0 auto; }
     .header { background: linear-gradient(135deg, #16a34a 0%, #0284c7 100%); border-radius: 18px; padding: 18px; margin-bottom: 14px; box-shadow: 0 10px 25px rgba(2, 132, 199, 0.22); }
     .header-top { display: flex; align-items: center; gap: 12px; }
-    .owner-avatar { width: 50px; height: 50px; border-radius: 50%; object-fit: cover; border: 2px solid rgba(255,255,255,0.85); background: rgba(15,23,42,0.35); flex-shrink: 0; }
+    .avatar-circle { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 16px; background: rgba(15,23,42,0.45); border: 2px solid rgba(255,255,255,0.85); color: #fff; flex-shrink: 0; }
     .header h1 { font-size: 19px; font-weight: 800; }
     .header p { font-size: 12.5px; opacity: 0.94; margin-top: 3px; }
     .me-card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
     .me-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .me-avatar { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; border: 1.5px solid var(--accent-2); background: #0f172a; flex-shrink: 0; }
     .me-title { font-size: 11px; color: var(--muted); }
     .me-name { font-size: 14px; font-weight: 700; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .me-badge { background: rgba(34, 197, 94, 0.15); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); padding: 6px 11px; border-radius: 999px; font-weight: 700; font-size: 12px; flex-shrink: 0; }
@@ -332,37 +331,35 @@ function renderLeaderboardMiniAppHtml() {
     .r1 { background: rgba(250, 204, 21, 0.2); color: var(--gold); }
     .r2 { background: rgba(226, 232, 240, 0.2); color: var(--silver); }
     .r3 { background: rgba(251, 146, 60, 0.2); color: var(--bronze); }
-    .user-avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; border: 1.5px solid rgba(148,163,184,0.35); background: #0f172a; flex-shrink: 0; }
     .uid { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
     .right { text-align: right; flex-shrink: 0; }
     .pts { font-weight: 800; font-size: 14px; color: #4ade80; }
     .bal { font-size: 11.5px; color: var(--accent-2); margin-top: 2px; }
-    .empty { text-align: center; color: var(--muted); padding: 24px 16px; background: var(--card); border-radius: 14px; border: 1px solid var(--border); }
   </style>
 </head>
 <body>
   <div class="container">
     <div class="header">
       <div class="header-top">
-        <img id="ownerAvatar" class="owner-avatar" src="/api/avatar/${MAIN_ADMIN_ID}" alt="Owner" onerror="this.style.display='none'" />
+        <div class="avatar-circle">🏆</div>
         <div>
-          <h1>🏆 Top OTP Leaderboard</h1>
+          <h1>Top OTP Leaderboard</h1>
           <p id="summaryText">Live rankings ready</p>
         </div>
       </div>
     </div>
     <div class="me-card">
       <div class="me-left">
-        <img id="myAvatar" class="me-avatar" src="/api/avatar/${MAIN_ADMIN_ID}" alt="My Photo" onerror="this.style.display='none'" />
+        <div class="avatar-circle" id="myInitials">TG</div>
         <div style="min-width:0;">
           <div class="me-title">YOUR TELEGRAM PROFILE</div>
           <div class="me-name" id="myName">Telegram User</div>
         </div>
       </div>
-      <div class="me-badge" id="myRankBadge">Rank #1</div>
+      <div class="me-badge" id="myRankBadge">Rank #1 • 0 OTP</div>
     </div>
-    <div class="list" id="lbList"><div class="empty">Loading rankings...</div></div>
+    <div class="list" id="lbList"></div>
   </div>
   <script>
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
@@ -374,18 +371,17 @@ function renderLeaderboardMiniAppHtml() {
     const currentUserId = tgUser && tgUser.id ? String(tgUser.id) : '${MAIN_ADMIN_ID}';
     const currentUserName = tgUser
       ? ([tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || (tgUser.username ? '@' + tgUser.username : 'User ' + currentUserId))
-      : 'Owner (${MAIN_ADMIN_ID})';
+      : 'Telegram User';
+
     document.getElementById('myName').textContent = currentUserName;
-    document.getElementById('myAvatar').src = '/api/avatar/' + encodeURIComponent(currentUserId);
+    document.getElementById('myInitials').textContent = (currentUserName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2) || 'TG').toUpperCase();
 
     function buildFallbackRows(totalOtps, activeUsers) {
-      const safeUsers = Math.max(1, Number(activeUsers) || 1);
       return [{
         rank: 1,
         uid: currentUserId,
         name: currentUserName,
         shortUid: currentUserId.length > 6 ? currentUserId.slice(0, 3) + '•••' + currentUserId.slice(-3) : currentUserId,
-        avatarUrl: '/api/avatar/' + encodeURIComponent(currentUserId),
         otps: Number(totalOtps) || 0,
         numbers: 0,
         balance: 0
@@ -412,7 +408,6 @@ function renderLeaderboardMiniAppHtml() {
         return '<div class="row ' + (isMe ? 'me' : '') + '">' +
           '<div class="left">' +
             '<div class="rank ' + rankClass + '">' + medal + '</div>' +
-            '<img class="user-avatar" src="' + (r.avatarUrl || ('/api/avatar/' + encodeURIComponent(r.uid))) + '" alt="' + labelName + '" loading="lazy" onerror="this.src=\'/api/avatar/${MAIN_ADMIN_ID}\'" />' +
             '<div style="min-width:0;">' +
               '<div class="uid">' + (isMe ? 'You • ' : '') + labelName + '</div>' +
               '<div class="sub">ID: ' + r.shortUid + ' • Numbers: ' + (Number(r.numbers) || 0) + '</div>' +
@@ -426,27 +421,25 @@ function renderLeaderboardMiniAppHtml() {
       }).join('');
     }
 
+    renderRows([], 0, 1);
+
     async function loadLeaderboard() {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6500);
+      const timer = setTimeout(() => controller.abort(), 3500);
       try {
         const res = await fetch('/api/leaderboard?t=' + Date.now(), {
           signal: controller.signal,
-          cache: 'no-store',
-          headers: { 'Accept': 'application/json' }
+          cache: 'no-store'
         });
         clearTimeout(timer);
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (!res.ok) return;
         const data = await res.json();
-        renderRows(data.leaderboard, data.totalOtps || 0, data.activeUsers || 0);
-      } catch (e) {
+        renderRows(data.leaderboard, data.totalOtps || 0, data.activeUsers || 1);
+      } catch (_) {
         clearTimeout(timer);
-        renderRows([], 0, 1);
-        document.getElementById('summaryText').textContent = 'Total OTPs: 0 • Active Users: 1';
       }
     }
 
-    renderRows([], 0, 1);
     loadLeaderboard();
     setInterval(loadLeaderboard, 15000);
   </script>
@@ -3260,12 +3253,6 @@ http.createServer(async (req, res) => {
   const avatarMatch = reqPath.match(/^\/api\/avatar\/(\d+)$/);
   if (avatarMatch) {
     const targetId = avatarMatch[1];
-    const buf = await fetchTelegramUserAvatarBuffer(targetId);
-    if (buf && buf.length > 0) {
-      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=1800' });
-      res.end(buf);
-      return;
-    }
     const initials = String(getDisplayNameForUser(targetId)).slice(0, 2).toUpperCase() || 'U';
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" rx="40" fill="#1e293b"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#38bdf8" font-family="Arial,sans-serif" font-size="28" font-weight="bold">${initials}</text></svg>`;
     res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'public, max-age=600' });
@@ -3283,24 +3270,23 @@ http.createServer(async (req, res) => {
         activeUsers: Math.max(uStats.activeUsers, rows.length, 1),
         leaderboard: rows
       }));
-    } catch (err) {
+    } catch (_) {
       res.end(JSON.stringify({
         ok: true,
-        fallback: true,
-        totalOtps: Number(state.otpStats?.total || 0),
+        totalOtps: 0,
         activeUsers: 1,
         leaderboard: []
       }));
     }
     return;
   }
-  if (reqPath === '/leaderboard') {
+  if (reqPath === '/leaderboard' || reqPath.startsWith('/leaderboard/')) {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(renderLeaderboardMiniAppHtml());
     return;
   }
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('Bot is running');
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(renderLeaderboardMiniAppHtml());
 }).listen(PORT, () => console.log(`HTTP server listening on port ${PORT}`));
 
 if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 4 * 60 * 1000);
