@@ -1,4 +1,4 @@
-const { Telegraf } = require('telegraf');
+ const { Telegraf } = require('telegraf');
 const axios = require('axios');
 const http = require('http');
 
@@ -20,6 +20,11 @@ const LAMIX_DEFAULT_TOKEN = String(process.env.LAMIX_API_TOKEN || '').trim();
 
 const IMS_DEFAULT_URL = String(process.env.IMS_BASE_URL || '').trim().replace(/\/+$/, '');
 const IMS_DEFAULT_TOKEN = String(process.env.IMS_API_TOKEN || '').trim();
+
+const UNIX_DEFAULT_URL = String(process.env.UNIX_BASE_URL || 'https://agent-api.unixsms.com/v2')
+  .trim()
+  .replace(/\/+$/, '');
+const UNIX_DEFAULT_TOKEN = String(process.env.UNIX_API_TOKEN || '').trim();
 
 const OTP_POLL_MS = 2000;
 
@@ -150,6 +155,8 @@ const state = {
   apiKey: LAMIX_DEFAULT_TOKEN,
   imsBaseUrl: IMS_DEFAULT_URL,
   imsApiKey: IMS_DEFAULT_TOKEN,
+  unixBaseUrl: UNIX_DEFAULT_URL,
+  unixApiKey: UNIX_DEFAULT_TOKEN,
   customNumbers: [],
   joinCheckEnabled: true,
   mainGroupLink: process.env.MAIN_GROUP_LINK || 'https://t.me/nhbdofficial',
@@ -488,7 +495,10 @@ function isMainOwner(userId) {
 }
 
 function normalizeProvider(p) {
-  return String(p || '').trim().toLowerCase() === 'ims' ? 'ims' : 'lamix';
+  const val = String(p || '').trim().toLowerCase();
+  if (val === 'ims') return 'ims';
+  if (val === 'unix' || val === 'unixsms' || val === 'unix_sms') return 'unix';
+  return 'lamix';
 }
 
 function getActiveProvider() {
@@ -496,14 +506,18 @@ function getActiveProvider() {
 }
 
 function cleanBaseUrl(rawUrl, provider = 'lamix') {
+  const p = normalizeProvider(provider);
   let cleaned = String(rawUrl || '').trim().replace(/\/+$/, '');
   cleaned = cleaned
-    .replace(/\/(messages|numbers|ranges|cdrs|sms|otp|getnumber|getnum|getnumbers|get_numbers|get-number|get-otp|active-rangre|active-range|cancel-number|balance)$/i, '')
+    .replace(/\/(messages|numbers|ranges|cdrs|cdr|sms|otp|getnumber|getnum|getnumbers|get_numbers|get-number|get-otp|active-rangre|active-range|cancel-number|balance)$/i, '')
     .replace(/\/+$/, '');
   if (!cleaned) return '';
   if (!/^https?:\/\//i.test(cleaned)) cleaned = `https://${cleaned}`;
-  if (normalizeProvider(provider) === 'lamix' && !/\/api\/v1$/i.test(cleaned) && /panel\.lamix\.org$/i.test(cleaned)) {
+  if (p === 'lamix' && !/\/api\/v1$/i.test(cleaned) && /panel\.lamix\.org$/i.test(cleaned)) {
     cleaned = `${cleaned}/api/v1`;
+  }
+  if (p === 'unix' && !/\/v2$/i.test(cleaned) && /agent-api\.unixsms\.com$/i.test(cleaned)) {
+    cleaned = `${cleaned}/v2`;
   }
   return cleaned;
 }
@@ -511,12 +525,14 @@ function cleanBaseUrl(rawUrl, provider = 'lamix') {
 function getProviderBaseUrl(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (p === 'ims') return cleanBaseUrl(state.imsBaseUrl || IMS_DEFAULT_URL || '', 'ims');
+  if (p === 'unix') return cleanBaseUrl(state.unixBaseUrl || UNIX_DEFAULT_URL || 'https://agent-api.unixsms.com/v2', 'unix');
   return cleanBaseUrl(state.baseUrl || LAMIX_DEFAULT_URL || 'https://panel.lamix.org/api/v1', 'lamix');
 }
 
 function getProviderApiToken(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (p === 'ims') return String(state.imsApiKey || IMS_DEFAULT_TOKEN || '').trim();
+  if (p === 'unix') return String(state.unixApiKey || UNIX_DEFAULT_TOKEN || '').trim();
   return String(state.apiKey || LAMIX_DEFAULT_TOKEN || '').trim();
 }
 
@@ -535,6 +551,16 @@ function getProviderEndpoints(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   const root = getProviderBaseUrl(p);
   if (!root) return { provider: p, base: '', ranges: '', numbers: '', cdrs: '', messages: '' };
+  if (p === 'unix') {
+    return {
+      provider: 'unix',
+      base: root,
+      ranges: '',
+      numbers: '',
+      cdrs: `${root}/cdr`,
+      messages: `${root}/cdr`
+    };
+  }
   if (p === 'ims') {
     return {
       provider: 'ims',
@@ -591,7 +617,7 @@ async function callProviderRequest(endpointUrl, extraParams = {}, timeout = 3500
   const token = getProviderApiToken(p);
   const fullUrl = buildProviderUrl(endpointUrl, extraParams, p);
   const headers = { Accept: 'application/json, text/plain, */*' };
-  if (token) {
+  if (token && p !== 'unix') {
     headers.Authorization = `Bearer ${token}`;
   }
   try {
@@ -1156,6 +1182,10 @@ function getProviderRouteCandidates(kind = 'numbers', provider = getActiveProvid
   const p = normalizeProvider(provider);
   const root = getProviderBaseUrl(p);
   if (!root) return [];
+  if (p === 'unix') {
+    if (kind === 'messages' || kind === 'cdrs') return [`${root}/cdr`];
+    return [];
+  }
   if (kind === 'ranges') return [`${root}/ranges`];
   if (kind === 'messages') return [`${root}/messages`, `${root}/cdrs`];
   return [`${root}/numbers`];
@@ -1180,6 +1210,9 @@ async function fetchActiveRangesWithDebug(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (!isProviderConfigured(p)) {
     return { items: [], debug: `${p.toUpperCase()} API URL or Token is not configured` };
+  }
+  if (p === 'unix') {
+    return { items: [], debug: 'UNIX agent API provides CDR/SMS records (/cdr), not ranges' };
   }
   if (state.cachedRanges?.[p] && Date.now() - state.cachedRanges[p].ts < 20000) {
     return { items: state.cachedRanges[p].items, debug: `cached (${p.toUpperCase()})` };
@@ -1238,11 +1271,20 @@ function sendNewNumberNotificationToUsers(summary) {
 async function fetchProviderStatusRaw(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (!isProviderConfigured(p)) return null;
-  for (const url of [...getProviderRouteCandidates('messages', p), ...getProviderRouteCandidates('ranges', p)]) {
+  const routes = p === 'unix'
+    ? getProviderRouteCandidates('messages', p)
+    : [...getProviderRouteCandidates('messages', p), ...getProviderRouteCandidates('ranges', p)];
+  for (const url of routes) {
     try {
-      const res = await callProviderRequest(url, { limit: 1 }, 3500, p);
+      const params = p === 'unix' ? { records: 1 } : { limit: 1 };
+      const res = await callProviderRequest(url, params, 3500, p);
       if (res?.data !== undefined && res?.data !== null) {
-        return { provider: p, panel: p === 'ims' ? `IMS (${getProviderBaseUrl('ims')})` : `Lamix SMS (${getProviderBaseUrl('lamix')})`, status: 'connected' };
+        const labelMap = {
+          ims: `IMS (${getProviderBaseUrl('ims')})`,
+          unix: `Unix SMS (${getProviderBaseUrl('unix')})`,
+          lamix: `Lamix SMS (${getProviderBaseUrl('lamix')})`
+        };
+        return { provider: p, panel: labelMap[p], status: res.data?.status || 'connected', sampleCount: Array.isArray(res.data?.data) ? res.data.data.length : undefined };
       }
     } catch (_) {}
   }
@@ -1317,6 +1359,9 @@ async function fetchProviderRawNumberRecords(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (!isProviderConfigured(p)) {
     return { records: [], error: `${p.toUpperCase()} API URL or Token is not configured` };
+  }
+  if (p === 'unix') {
+    return { records: [], error: 'UNIX agent API provides CDR/SMS records; add numbers via Add Number' };
   }
   const allRecords = [];
   const seenPhones = new Set();
@@ -1448,12 +1493,14 @@ function getPanelAndPoolNumberUsageStats() {
   const customList = Array.isArray(state.customNumbers) ? state.customNumbers : [];
   const lamixPool = customList.filter((x) => normalizeProvider(x?.panelId) === 'lamix');
   const imsPool = customList.filter((x) => normalizeProvider(x?.panelId) === 'ims');
+  const unixPool = customList.filter((x) => normalizeProvider(x?.panelId) === 'unix');
   return {
     customTotal: customList.length,
     customUsed: customList.filter((x) => Boolean(x?.used)).length,
     customUnused: customList.filter((x) => !x?.used).length,
     lamixTotal: lamixPool.length,
-    imsTotal: imsPool.length
+    imsTotal: imsPool.length,
+    unixTotal: unixPool.length
   };
 }
 
@@ -1519,7 +1566,7 @@ function buildSessionPayloadFromEntries(entries = [], fallbackService = 'Telegra
 
 async function fetchLiveFallbackEntriesFromProvider(service = 'Telegram', range = '', countryHint = '', limit = 1, provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
-  if (!isProviderConfigured(p)) return [];
+  if (p === 'unix' || !isProviderConfigured(p)) return [];
   const maxItems = Math.max(1, Number(limit) || 1);
   const candidates = [];
   const seenDigits = new Set();
@@ -1566,8 +1613,8 @@ async function requestGetNumberFromProvider(service = 'Telegram', range = '', co
     if (payload) return payload;
   }
   const activeProv = getActiveProvider();
-  const secondaryProv = activeProv === 'lamix' ? 'ims' : 'lamix';
-  for (const prov of [activeProv, secondaryProv]) {
+  const providersOrder = [...new Set([activeProv, 'lamix', 'ims', 'unix'])];
+  for (const prov of providersOrder) {
     const liveHits = await fetchLiveFallbackEntriesFromProvider(cleanService, range, countryHint, 1, prov);
     if (liveHits.length > 0) {
       const payload = buildSessionPayloadFromEntries(liveHits, cleanService);
@@ -1621,7 +1668,7 @@ function extractMessagesArrayFromPayload(rawData, depth = 0) {
     const code = extractOtpCodeFromPayloadObject(rawData);
     const phone = String(
       rawData.number || rawData.to || rawData.destination || rawData.phone ||
-      rawData.phoneNumber || rawData.phone_number || rawData.msisdn || rawData.did || rawData.recipient || ''
+      rawData.phoneNumber || rawData.phone_number || rawData.msisdn || rawData.did || rawData.num || rawData.recipient || ''
     ).trim();
     if (code && phone) {
       return [{ number: phone, message: rawData.sms || rawData.message || rawData.text || rawData.content || rawData.body || code, otp: code }];
@@ -1673,6 +1720,18 @@ function isPhoneDigitsMatch(rowPhoneDigits, targetDigits) {
 async function fetchProviderMessagesRows(cleanDigits, provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (!isProviderConfigured(p)) return [];
+  if (p === 'unix') {
+    for (const endpointUrl of getProviderRouteCandidates('messages', p)) {
+      for (const params of [{ filternum: cleanDigits, records: 50 }, { records: 50 }]) {
+        try {
+          const res = await callProviderRequest(endpointUrl, params, 3500, p);
+          const rows = extractMessagesArrayFromPayload(res.data);
+          if (Array.isArray(rows) && rows.length > 0) return rows;
+        } catch (_) {}
+      }
+    }
+    return [];
+  }
   for (const endpointUrl of getProviderRouteCandidates('messages', p)) {
     for (const params of [{ number: cleanDigits, limit: 50 }, { limit: 50 }]) {
       try {
@@ -1690,13 +1749,15 @@ async function requestOtpFromProvider(_orderId, phone, provider = getActiveProvi
   const cleanDigits = String(phone).replace(/[^\d]/g, '');
   if (!cleanDigits) return null;
   const p = normalizeProvider(provider);
-  const providersToCheck = isProviderConfigured(p) ? [p] : ['lamix', 'ims'].filter((x) => isProviderConfigured(x));
+  const providersToCheck = isProviderConfigured(p)
+    ? [p]
+    : ['lamix', 'ims', 'unix'].filter((x) => isProviderConfigured(x));
   for (const prov of providersToCheck) {
     const rows = await fetchProviderMessagesRows(cleanDigits, prov);
     for (const row of rows) {
       const rowPhone = String(
         row?.number || row?.to || row?.destination || row?.phone ||
-        row?.phoneNumber || row?.phone_number || row?.msisdn || row?.did || row?.recipient || ''
+        row?.phoneNumber || row?.phone_number || row?.msisdn || row?.did || row?.num || row?.recipient || ''
       ).replace(/[^\d]/g, '');
       if (rowPhone && !isPhoneDigitsMatch(rowPhone, cleanDigits)) continue;
       const code = extractOtpCodeFromPayloadObject(row);
@@ -1873,11 +1934,11 @@ async function openServiceMenu(ctx, preferEdit = false) {
   for (const c of state.customNumbers || []) {
     if (c && !c.used && c.service) activeServices.add(String(c.service).trim());
   }
-  if (!activeServices.size && (isProviderConfigured('lamix') || isProviderConfigured('ims'))) {
+  if (!activeServices.size && (isProviderConfigured('lamix') || isProviderConfigured('ims') || isProviderConfigured('unix'))) {
     ['WhatsApp', 'Telegram', 'Facebook', 'Instagram'].forEach((s) => activeServices.add(s));
   }
   if (!activeServices.size) {
-    return sendCleanBoard(ctx, `📲 *Select a Service*\n🟧 *No services added yet. Set Lamix/IMS API URL & Token or add numbers first.*`, null, preferEdit);
+    return sendCleanBoard(ctx, `📲 *Select a Service*\n🟧 *No services added yet. Set Lamix/IMS/Unix API URL & Token or add numbers first.*`, null, preferEdit);
   }
   const serviceList = [...activeServices];
   const rows = [];
@@ -2101,7 +2162,7 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
     `📊 *OTP Format:* *${state.tableOtpMode ? 'Table' : 'Normal'}* | *Fake Auto:* *${state.fakeOtpConfig.autoEnabled ? 'ON (' + formatIntervalLabel(state.fakeOtpConfig.intervalSeconds) + ')' : 'OFF'}*\n` +
     `🏆 *Mini App URL:* \`${lbUrlText}\`\n` +
     `🟦 *Status:* *${apiStatusText}*\n` +
-    `🟦 *Active Panel:* *${activeProv}* (Lamix + IMS ready)\n` +
+    `🟦 *Active Panel:* *${activeProv}* (Lamix + IMS + Unix ready)\n` +
     `🟩 *Number Pool:* *${unusedCustom} Ready* | *${usedCustom} Used*\n` +
     `💬 *Support Grp:* \`${state.supportGroupLink}\` (\`${state.supportGroupId || 'No ID'}\`)\n` +
     `🟦 *Main:* \`${state.mainGroupLink}\` (\`${state.mainGroupId || 'No ID'}\`)\n` +
@@ -2127,13 +2188,15 @@ async function openPanelManagerBoard(ctx, preferEdit = false) {
     `⚙️ *PANEL MANAGER (${p.toUpperCase()})*\n` +
     `🟦 *Lamix URL:* \`${getProviderBaseUrl('lamix') || 'Not Set'}\` | *Token:* \`${maskToken(getProviderApiToken('lamix'))}\`\n` +
     `🟪 *IMS URL:* \`${getProviderBaseUrl('ims') || 'Not Set'}\` | *Token:* \`${maskToken(getProviderApiToken('ims'))}\`\n` +
+    `🟨 *Unix URL:* \`${getProviderBaseUrl('unix') || 'Not Set'}\` | *Token:* \`${maskToken(getProviderApiToken('unix'))}\`\n` +
     `🟩 *Numbers Pool:* *${unusedPanel} Ready / ${usedPanel} Used / ${pool.length} Total*`;
 
   return sendCleanBoard(ctx, text, {
     inline_keyboard: [
       [
-        { text: p === 'lamix' ? '🟢 Active: Lamix' : 'Switch to Lamix', callback_data: 'adm_prov_lamix', style: p === 'lamix' ? 'success' : 'primary' },
-        { text: p === 'ims' ? '🟢 Active: IMS' : 'Switch to IMS', callback_data: 'adm_prov_ims', style: p === 'ims' ? 'success' : 'primary' }
+        { text: p === 'lamix' ? '🟢 Active: Lamix' : 'Lamix', callback_data: 'adm_prov_lamix', style: p === 'lamix' ? 'success' : 'primary' },
+        { text: p === 'ims' ? '🟢 Active: IMS' : 'IMS', callback_data: 'adm_prov_ims', style: p === 'ims' ? 'success' : 'primary' },
+        { text: p === 'unix' ? '🟢 Active: Unix' : 'Unix', callback_data: 'adm_prov_unix', style: p === 'unix' ? 'success' : 'primary' }
       ],
       [{ text: '🌐 Base URL', callback_data: 'adm_set_baseurl', style: 'primary' }, { text: '🔑 API Token', callback_data: 'adm_set_apikey', style: 'primary' }],
       [{ text: '➕ Add Number', callback_data: 'adm_add_number', style: 'success' }, { text: '🔄 Sync Numbers', callback_data: 'adm_sync_panel', style: 'primary' }],
@@ -2320,7 +2383,7 @@ bot.action('verify_groups', async (ctx) => {
 
 bot.hears(/GET NUMBER/i, async (ctx) => {
   if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
-  if (isAnyAdmin(ctx.from.id) && /ADMIN PANEL|LEADERBOARD|UNUSED|MENU DESIGN|FAKE|REWARD|WITHDRAW|WEBAPP|BROADCAST|GROUP|STATS|BALANCE|RANGE|NUM STATUS|ENDPOINTS|OWNER|INFO|MAIN MENU|PANELS|LAMIX|IMS|SUPPORT GRP/i.test(ctx.message.text)) return;
+  if (isAnyAdmin(ctx.from.id) && /ADMIN PANEL|LEADERBOARD|UNUSED|MENU DESIGN|FAKE|REWARD|WITHDRAW|WEBAPP|BROADCAST|GROUP|STATS|BALANCE|RANGE|NUM STATUS|ENDPOINTS|OWNER|INFO|MAIN MENU|PANELS|LAMIX|IMS|UNIX|SUPPORT GRP/i.test(ctx.message.text)) return;
   registerUser(ctx.from.id, ctx.from);
   const isAdmin = isAnyAdmin(ctx.from.id);
   if (!isAdmin && state.joinCheckEnabled) {
@@ -2608,7 +2671,7 @@ bot.hears(/^🩷 SUPPORT(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^💠 ADMIN PANEL(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await showAdminBoardInReplyMenu(ctx); });
-bot.hears(/^⚙️ Panels(?:\s*\((?:LAMIX|IMS)\))?(?:\s*⋮⋮⋮⋮)?$/i, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openPanelManagerBoard(ctx, false); });
+bot.hears(/^⚙️ Panels(?:\s*\((?:LAMIX|IMS|UNIX)\))?(?:\s*⋮⋮⋮⋮)?$/i, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openPanelManagerBoard(ctx, false); });
 bot.hears(/^💬 Support Grp(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'sup_grp' });
@@ -2656,7 +2719,7 @@ bot.action('adm_open_panel', async (ctx) => {
   await openPanelManagerBoard(ctx, true);
 });
 
-bot.action(/^adm_prov_(lamix|ims)$/, async (ctx) => {
+bot.action(/^adm_prov_(lamix|ims|unix)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const nextProv = normalizeProvider(ctx.match[1]);
   state.activeProvider = nextProv;
@@ -2933,7 +2996,7 @@ bot.hears(/^📡 Range API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 bot.hears(/^📊 Num Status(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const st = getPanelAndPoolNumberUsageStats();
-  await sendCleanBoard(ctx, `📊 *NUMBER USAGE STATUS*\n\n🟩 *Number Pool:*\n  • Total Numbers: *${st.customTotal}* (Lamix: *${st.lamixTotal}* | IMS: *${st.imsTotal}*)\n  • Used: *${st.customUsed}*\n  • Unused (Ready): *${st.customUnused}*`);
+  await sendCleanBoard(ctx, `📊 *NUMBER USAGE STATUS*\n\n🟩 *Number Pool:*\n  • Total Numbers: *${st.customTotal}* (Lamix: *${st.lamixTotal}* | IMS: *${st.imsTotal}* | Unix: *${st.unixTotal}*)\n  • Used: *${st.customUsed}*\n  • Unused (Ready): *${st.customUnused}*`);
 });
 
 bot.hears(/^🔗 Endpoints(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
@@ -3148,6 +3211,9 @@ bot.on('text', async (ctx) => {
       if (p === 'ims') {
         state.imsBaseUrl = cleanedUrl;
         dbPut('config/imsBaseUrl', cleanedUrl).catch(() => {});
+      } else if (p === 'unix') {
+        state.unixBaseUrl = cleanedUrl;
+        dbPut('config/unixBaseUrl', cleanedUrl).catch(() => {});
       } else {
         state.baseUrl = cleanedUrl;
         dbPut('config/baseUrl', cleanedUrl).catch(() => {});
@@ -3163,6 +3229,9 @@ bot.on('text', async (ctx) => {
       if (p === 'ims') {
         state.imsApiKey = txt;
         dbPut('config/imsApiKey', txt).catch(() => {});
+      } else if (p === 'unix') {
+        state.unixApiKey = txt;
+        dbPut('config/unixApiKey', txt).catch(() => {});
       } else {
         state.apiKey = txt;
         dbPut('config/apiKey', txt).catch(() => {});
@@ -3305,23 +3374,24 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 3
 (async () => {
   if (FIREBASE_DB_URL) {
     const [
-      u, blk, profs, b, st, userOtpsDb, hist, activeProvDb, baseUrlDb, key, imsUrlDb, imsKeyDb, customPool,
-      en, rngEn, rewEn, notifEn, tblMode, jc, mLink, mId, oLink, oId,
+      u, blk, profs, b, st, userOtpsDb, hist, activeProvDb, baseUrlDb, key, imsUrlDb, imsKeyDb,
+      unixUrlDb, unixKeyDb, customPool, en, rngEn, rewEn, notifEn, tblMode, jc, mLink, mId, oLink, oId,
       supLinkDb, supIdDb, rLink, rId, wLink, wId, own, extraAdminsDb,
       vUsers, savedSessionsDb, lbUrlDb, menuLblDb, fakeCfgDb, otpRewDb, refRewDb, minWDb
     ] = await Promise.all([
       dbGet('users/list'), dbGet('users/blocked'), dbGet('users/profiles'), dbGet('balances'),
       dbGet('stats/otps'), dbGet('stats/userOtps'), dbGet('history/numbers'), dbGet('config/activeProvider'),
       dbGet('config/baseUrl'), dbGet('config/apiKey'), dbGet('config/imsBaseUrl'), dbGet('config/imsApiKey'),
-      dbGet('customNumbers/list'), dbGet('config/apiUrlEnabled'), dbGet('config/rangeEnabled'),
-      dbGet('config/rewardEnabled'), dbGet('config/newNumberNotify'), dbGet('config/tableOtpMode'),
-      dbGet('config/joinCheckEnabled'), dbGet('config/mainGroupLink'), dbGet('config/mainGroupId'),
-      dbGet('config/otpGroupLink'), dbGet('config/otpGroupId'), dbGet('config/supportGroupLink'),
-      dbGet('config/supportGroupId'), dbGet('config/rangeGroupLink'), dbGet('config/rangeGroupId'),
-      dbGet('config/withdrawGroupLink'), dbGet('config/withdrawGroupId'), dbGet('config/ownerContact'),
-      dbGet('config/extraAdmins'), dbGet('verifiedUsers'), dbGet('sessions/active'),
-      dbGet('config/leaderboardWebAppUrl'), dbGet('config/menuLabels'), dbGet('config/fakeOtpConfig'),
-      dbGet('config/otpReward'), dbGet('config/referReward'), dbGet('config/minWithdraw')
+      dbGet('config/unixBaseUrl'), dbGet('config/unixApiKey'), dbGet('customNumbers/list'),
+      dbGet('config/apiUrlEnabled'), dbGet('config/rangeEnabled'), dbGet('config/rewardEnabled'),
+      dbGet('config/newNumberNotify'), dbGet('config/tableOtpMode'), dbGet('config/joinCheckEnabled'),
+      dbGet('config/mainGroupLink'), dbGet('config/mainGroupId'), dbGet('config/otpGroupLink'),
+      dbGet('config/otpGroupId'), dbGet('config/supportGroupLink'), dbGet('config/supportGroupId'),
+      dbGet('config/rangeGroupLink'), dbGet('config/rangeGroupId'), dbGet('config/withdrawGroupLink'),
+      dbGet('config/withdrawGroupId'), dbGet('config/ownerContact'), dbGet('config/extraAdmins'),
+      dbGet('verifiedUsers'), dbGet('sessions/active'), dbGet('config/leaderboardWebAppUrl'),
+      dbGet('config/menuLabels'), dbGet('config/fakeOtpConfig'), dbGet('config/otpReward'),
+      dbGet('config/referReward'), dbGet('config/minWithdraw')
     ]);
     if (Array.isArray(u)) state.users = u;
     if (Array.isArray(blk)) state.blockedUsers = blk;
@@ -3341,6 +3411,8 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 3
     if (key) state.apiKey = key;
     if (imsUrlDb) state.imsBaseUrl = cleanBaseUrl(String(imsUrlDb).trim(), 'ims');
     if (imsKeyDb) state.imsApiKey = imsKeyDb;
+    if (unixUrlDb) state.unixBaseUrl = cleanBaseUrl(String(unixUrlDb).trim(), 'unix');
+    if (unixKeyDb) state.unixApiKey = unixKeyDb;
     if (Array.isArray(customPool)) state.customNumbers = customPool;
     if (typeof en === 'boolean') state.apiEnabled = en;
     if (typeof rngEn === 'boolean') state.rangeEnabled = rngEn;
@@ -3381,7 +3453,7 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 3
   }
   try { await bot.telegram.setMyCommands([{ command: 'start', description: 'Open main menu' }, { command: 'getnumber', description: 'Get new numbers' }]); } catch (_) {}
   await bot.launch();
-  console.log('Bot running with Lamix & IMS support...');
+  console.log('Bot running with Lamix, IMS & Unix SMS support...');
   if (state.userSession.size > 0) pollActiveSessionsForOtp().catch(() => {});
 })();
 
