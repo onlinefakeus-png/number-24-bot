@@ -1,4 +1,4 @@
- const { Telegraf } = require('telegraf');
+const { Telegraf } = require('telegraf');
 const axios = require('axios');
 const http = require('http');
 
@@ -26,7 +26,8 @@ const UNIX_DEFAULT_URL = String(process.env.UNIX_BASE_URL || 'https://agent-api.
   .replace(/\/+$/, '');
 const UNIX_DEFAULT_TOKEN = String(process.env.UNIX_API_TOKEN || '').trim();
 
-const OTP_POLL_MS = 2000;
+// দ্রুত ও স্থিতিশীল পোলিং (রেট-লিমিট এড়িয়ে দ্রুত ওটিপি ধরার জন্য 2500ms)
+const OTP_POLL_MS = 2500;
 
 if (!BOT_TOKEN) {
   console.error('BOT_TOKEN missing');
@@ -35,7 +36,7 @@ if (!BOT_TOKEN) {
 
 const bot = new Telegraf(BOT_TOKEN);
 const httpClient = axios.create({
-  timeout: 3500,
+  timeout: 4500,
   maxContentLength: 20 * 1024 * 1024,
   maxBodyLength: 20 * 1024 * 1024
 });
@@ -218,6 +219,15 @@ let lastProviderCallTs = 0;
 let rateLimitedUntilTs = 0;
 let isOtpPollingRunning = false;
 let lastAutoFakeTs = 0;
+
+function rememberDeliveredOtpKey(key) {
+  if (!key) return;
+  deliveredOtpKeys.add(key);
+  if (deliveredOtpKeys.size > 10000) {
+    const first = deliveredOtpKeys.values().next().value;
+    deliveredOtpKeys.delete(first);
+  }
+}
 
 function getLeaderboardMiniAppUrl() {
   const explicit = String(state.leaderboardWebAppUrl || ENV_LEADERBOARD_URL || '').trim();
@@ -601,7 +611,7 @@ function buildProviderUrl(endpointUrl, extraParams = {}, provider = getActivePro
   return url.toString();
 }
 
-async function paceProviderRateLimit(minGapMs = 600) {
+async function paceProviderRateLimit(minGapMs = 450) {
   const now = Date.now();
   if (rateLimitedUntilTs > now) {
     await new Promise((resolve) => setTimeout(resolve, Math.min(rateLimitedUntilTs - now, 2500)));
@@ -611,9 +621,9 @@ async function paceProviderRateLimit(minGapMs = 600) {
   lastProviderCallTs = Date.now();
 }
 
-async function callProviderRequest(endpointUrl, extraParams = {}, timeout = 3500, provider = getActiveProvider()) {
+async function callProviderRequest(endpointUrl, extraParams = {}, timeout = 4500, provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
-  await paceProviderRateLimit(p === 'lamix' ? 950 : 350);
+  await paceProviderRateLimit(p === 'lamix' ? 750 : 300);
   const token = getProviderApiToken(p);
   const fullUrl = buildProviderUrl(endpointUrl, extraParams, p);
   const headers = { Accept: 'application/json, text/plain, */*' };
@@ -771,7 +781,7 @@ function extractOtpCodeFromText(textBody) {
   const raw = String(textBody || '').trim();
   if (!raw) return null;
   if (/^\d{4,8}$/.test(raw)) return raw;
-  const labeledMatch = raw.match(/(?:code|otp|pin|verification|verify|telegram|whatsapp|facebook|instagram|auth|login)[^\d]{0,16}(\d{4,8})\b/i);
+  const labeledMatch = raw.match(/(?:code|otp|pin|verification|verify|telegram|whatsapp|facebook|instagram|tiktok|auth|login)[^\d]{0,18}(\d{4,8})\b/i);
   if (labeledMatch) return labeledMatch[1];
   const dashedMatch = raw.match(/\b(\d{2,4})[-–](\d{2,4})\b/);
   if (dashedMatch) {
@@ -788,6 +798,7 @@ function getServiceShortTag(service) {
   if (s.includes('telegram')) return 'TG';
   if (s.includes('facebook')) return 'FB';
   if (s.includes('instagram')) return 'IG';
+  if (s.includes('tiktok')) return 'TT';
   return String(service || 'OTP').slice(0, 3).toUpperCase();
 }
 
@@ -1220,7 +1231,7 @@ async function fetchActiveRangesWithDebug(provider = getActiveProvider()) {
   let lastErr = `Empty response from ${p.toUpperCase()} /ranges`;
   for (const url of getProviderRouteCandidates('ranges', p)) {
     try {
-      const res = await callProviderRequest(url, { limit: 500 }, 3500, p);
+      const res = await callProviderRequest(url, { limit: 500 }, 4000, p);
       const list = normalizeActiveRangeList(res.data);
       if (Array.isArray(list) && list.length > 0) {
         state.cachedRanges = { ...(state.cachedRanges || {}), [p]: { items: list, ts: Date.now() } };
@@ -1277,7 +1288,7 @@ async function fetchProviderStatusRaw(provider = getActiveProvider()) {
   for (const url of routes) {
     try {
       const params = p === 'unix' ? { records: 1 } : { limit: 1 };
-      const res = await callProviderRequest(url, params, 3500, p);
+      const res = await callProviderRequest(url, params, 4000, p);
       if (res?.data !== undefined && res?.data !== null) {
         const labelMap = {
           ims: `IMS (${getProviderBaseUrl('ims')})`,
@@ -1296,7 +1307,8 @@ function extractPhoneFromRecord(rec) {
   if (typeof rec === 'string' || typeof rec === 'number') return String(rec);
   return String(
     rec.number || rec.phone || rec.phoneNumber || rec.phone_number ||
-    rec.msisdn || rec.did || rec.num || rec.mobile || rec.destination || rec.address || ''
+    rec.msisdn || rec.did || rec.num || rec.mobile || rec.destination || rec.address ||
+    rec.to || rec.recipient || rec.cli || ''
   ).trim();
 }
 
@@ -1323,7 +1335,7 @@ function extractRecordsFromUniversalPayload(rawData, depth = 0) {
     }
     return out;
   }
-  for (const k of ['records', 'data', 'numbers', 'available_numbers', 'phone_list', 'result', 'items', 'rows', 'list', 'results', 'dids', 'phones', 'stock', 'available', 'pool']) {
+  for (const k of ['records', 'data', 'cdr', 'cdrs', 'numbers', 'available_numbers', 'phone_list', 'result', 'items', 'rows', 'list', 'results', 'dids', 'phones', 'stock', 'available', 'pool']) {
     if (rawData?.[k] !== undefined && rawData?.[k] !== null) {
       const nested = extractRecordsFromUniversalPayload(rawData[k], depth + 1);
       if (nested.length > 0) return nested;
@@ -1367,7 +1379,7 @@ async function fetchProviderRawNumberRecords(provider = getActiveProvider()) {
   const seenPhones = new Set();
   for (const targetEndpoint of getProviderRouteCandidates('numbers', p)) {
     try {
-      const res = await callProviderRequest(targetEndpoint, { limit: 500 }, 3500, p);
+      const res = await callProviderRequest(targetEndpoint, { limit: 500 }, 4000, p);
       for (const rec of extractRecordsFromUniversalPayload(res?.data || {})) {
         if (isRecordMarkedUsed(rec)) continue;
         const norm = normalizePhone(extractPhoneFromRecord(rec));
@@ -1668,13 +1680,14 @@ function extractMessagesArrayFromPayload(rawData, depth = 0) {
     const code = extractOtpCodeFromPayloadObject(rawData);
     const phone = String(
       rawData.number || rawData.to || rawData.destination || rawData.phone ||
-      rawData.phoneNumber || rawData.phone_number || rawData.msisdn || rawData.did || rawData.num || rawData.recipient || ''
+      rawData.phoneNumber || rawData.phone_number || rawData.msisdn || rawData.did ||
+      rawData.num || rawData.recipient || rawData.cli || ''
     ).trim();
     if (code && phone) {
-      return [{ number: phone, message: rawData.sms || rawData.message || rawData.text || rawData.content || rawData.body || code, otp: code }];
+      return [{ number: phone, message: rawData.sms || rawData.message || rawData.msg || rawData.text || rawData.content || rawData.body || code, otp: code }];
     }
   }
-  for (const k of ['records', 'data', 'messages', 'sms', 'items', 'rows', 'list', 'results', 'inbox']) {
+  for (const k of ['records', 'data', 'cdr', 'cdrs', 'messages', 'sms', 'items', 'rows', 'list', 'results', 'inbox']) {
     if (Array.isArray(rawData?.[k])) return rawData[k];
     if (rawData?.[k] && typeof rawData[k] === 'object') {
       const nested = extractMessagesArrayFromPayload(rawData[k], depth + 1);
@@ -1696,8 +1709,8 @@ function extractOtpCodeFromPayloadObject(obj) {
     if (parsed) return parsed;
   }
   const textCandidates = [
-    obj.sms, obj.message, obj.text, obj.content, obj.body,
-    obj.data?.sms, obj.data?.message, obj.data?.text, obj.data?.content, obj.data?.body
+    obj.sms, obj.message, obj.msg, obj.text, obj.content, obj.body,
+    obj.data?.sms, obj.data?.message, obj.data?.msg, obj.data?.text, obj.data?.content, obj.data?.body
   ];
   for (const txt of textCandidates) {
     if (!txt) continue;
@@ -1724,7 +1737,7 @@ async function fetchProviderMessagesRows(cleanDigits, provider = getActiveProvid
     for (const endpointUrl of getProviderRouteCandidates('messages', p)) {
       for (const params of [{ filternum: cleanDigits, records: 50 }, { records: 50 }]) {
         try {
-          const res = await callProviderRequest(endpointUrl, params, 3500, p);
+          const res = await callProviderRequest(endpointUrl, params, 4500, p);
           const rows = extractMessagesArrayFromPayload(res.data);
           if (Array.isArray(rows) && rows.length > 0) return rows;
         } catch (_) {}
@@ -1735,7 +1748,7 @@ async function fetchProviderMessagesRows(cleanDigits, provider = getActiveProvid
   for (const endpointUrl of getProviderRouteCandidates('messages', p)) {
     for (const params of [{ number: cleanDigits, limit: 50 }, { limit: 50 }]) {
       try {
-        const res = await callProviderRequest(endpointUrl, params, 3500, p);
+        const res = await callProviderRequest(endpointUrl, params, 4500, p);
         const rows = extractMessagesArrayFromPayload(res.data);
         if (Array.isArray(rows) && rows.length > 0) return rows;
       } catch (_) {}
@@ -1757,7 +1770,8 @@ async function requestOtpFromProvider(_orderId, phone, provider = getActiveProvi
     for (const row of rows) {
       const rowPhone = String(
         row?.number || row?.to || row?.destination || row?.phone ||
-        row?.phoneNumber || row?.phone_number || row?.msisdn || row?.did || row?.num || row?.recipient || ''
+        row?.phoneNumber || row?.phone_number || row?.msisdn || row?.did ||
+        row?.num || row?.recipient || row?.cli || ''
       ).replace(/[^\d]/g, '');
       if (rowPhone && !isPhoneDigitsMatch(rowPhone, cleanDigits)) continue;
       const code = extractOtpCodeFromPayloadObject(row);
@@ -2284,48 +2298,54 @@ async function openInfoBoard(ctx, preferEdit = false) {
   }, preferEdit);
 }
 
+// দ্রুত ও ওভারল্যাপ-মুক্ত সেশন পোলিং (রেট-লিমিট এড়িয়ে দ্রুত ডেলিভারি)
 async function pollActiveSessionsForOtp() {
   if (isOtpPollingRunning || !state.userSession.size) return;
   isOtpPollingRunning = true;
   try {
-    const tasks = [];
-    for (const [uid, sess] of state.userSession.entries()) {
+    const snapshots = [...state.userSession.entries()];
+    for (const [uid, sess] of snapshots) {
       if (!sess || sess.autoChecker === false) continue;
       const entries = (Array.isArray(sess.items) && sess.items.length ? sess.items : sess.item ? [sess.item] : [])
         .filter((e) => e && normalizePhone(e.phone, e.countryName || e.countryLabel) && !e.otpDelivered);
       if (!entries.length) continue;
-      tasks.push((async () => {
-        let anyUpdated = false;
-        for (const entry of entries) {
-          const otp = await requestOtpFromProvider(entry.orderId, entry.phone, entry.panelId || getActiveProvider());
-          if (!otp) continue;
-          const dedupeKey = `${String(entry.phone || '').replace(/[^\d]/g, '')}__${String(otp).trim()}`;
-          if (!deliveredOtpKeys.has(dedupeKey)) {
-            deliveredOtpKeys.add(dedupeKey);
-            recordTraffic(entry.phone, uid);
-            if (state.rewardEnabled && Number(state.otpReward) > 0) {
-              const nextBal = Number((Number(state.balances[String(uid)] || 0) + Number(state.otpReward)).toFixed(2));
-              state.balances[String(uid)] = nextBal;
-              dbPut(`balances/${uid}`, nextBal).catch(() => {});
-            }
-          }
-          entry.otp = otp;
-          entry.otpDelivered = true;
-          sess.otpDelivered = true;
-          sess.otpValue = otp;
-          anyUpdated = true;
-          await deliverOtpToUserAndGroup(uid, entry, otp, { sendToUser: true });
-        }
-        if (anyUpdated) {
-          persistUserSession(uid, sess).catch(() => {});
-          if (sess.chatId && sess.cardMsgId) {
-            const updatedCard = buildNumberCard(sess);
-            rawEditMessageText(sess.chatId, sess.cardMsgId, updatedCard.text, updatedCard.reply_markup).catch(() => {});
+
+      let anyUpdated = false;
+      for (const entry of entries) {
+        const otp = await requestOtpFromProvider(entry.orderId, entry.phone, entry.panelId || getActiveProvider());
+        if (!otp) continue;
+
+        const cleanPhoneDigits = String(entry.phone || '').replace(/[^\d]/g, '');
+        const cleanOtpStr = String(otp).trim();
+        const dedupeKey = `${cleanPhoneDigits}__${cleanOtpStr}`;
+        const isFirstTimeForCode = !deliveredOtpKeys.has(dedupeKey);
+        if (isFirstTimeForCode) {
+          rememberDeliveredOtpKey(dedupeKey);
+          recordTraffic(entry.phone, uid);
+          if (state.rewardEnabled && Number(state.otpReward) > 0) {
+            const nextBal = Number((Number(state.balances[String(uid)] || 0) + Number(state.otpReward)).toFixed(2));
+            state.balances[String(uid)] = nextBal;
+            dbPut(`balances/${uid}`, nextBal).catch(() => {});
           }
         }
-      })());
+
+        entry.otp = cleanOtpStr;
+        entry.otpDelivered = true;
+        sess.otpDelivered = true;
+        sess.otpValue = cleanOtpStr;
+        anyUpdated = true;
+
+        await deliverOtpToUserAndGroup(uid, entry, cleanOtpStr, { sendToUser: true });
+      }
+
+      if (anyUpdated) {
+        persistUserSession(uid, sess).catch(() => {});
+        if (sess.chatId && sess.cardMsgId) {
+          const updatedCard = buildNumberCard(sess);
+          rawEditMessageText(sess.chatId, sess.cardMsgId, updatedCard.text, updatedCard.reply_markup).catch(() => {});
+        }
+      }
     }
-    if (tasks.length) await Promise.allSettled(tasks);
   } catch (err) {
     console.error('[GET-OTP ERR]:', err.response?.data || err.message);
   } finally {
