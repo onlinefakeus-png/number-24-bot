@@ -26,6 +26,9 @@ const UNIX_DEFAULT_URL = String(process.env.UNIX_BASE_URL || 'https://agent-api.
   .replace(/\/+$/, '');
 const UNIX_DEFAULT_TOKEN = String(process.env.UNIX_API_TOKEN || '').trim();
 
+const VOLTX_DEFAULT_URL = String(process.env.VOLTX_BASE_URL || '').trim().replace(/\/+$/, '');
+const VOLTX_DEFAULT_TOKEN = String(process.env.VOLTX_API_TOKEN || '').trim();
+
 // দ্রুত ও স্থিতিশীল পোলিং (রেট-লিমিট এড়িয়ে দ্রুত ওটিপি ধরার জন্য 2500ms)
 const OTP_POLL_MS = 2500;
 
@@ -158,6 +161,8 @@ const state = {
   imsApiKey: IMS_DEFAULT_TOKEN,
   unixBaseUrl: UNIX_DEFAULT_URL,
   unixApiKey: UNIX_DEFAULT_TOKEN,
+  voltxBaseUrl: VOLTX_DEFAULT_URL,
+  voltxApiKey: VOLTX_DEFAULT_TOKEN,
   customNumbers: [],
   joinCheckEnabled: true,
   mainGroupLink: process.env.MAIN_GROUP_LINK || 'https://t.me/nhbdofficial',
@@ -508,6 +513,7 @@ function normalizeProvider(p) {
   const val = String(p || '').trim().toLowerCase();
   if (val === 'ims') return 'ims';
   if (val === 'unix' || val === 'unixsms' || val === 'unix_sms') return 'unix';
+  if (val === 'voltx' || val === 'voltx_sms' || val === 'voltxsms') return 'voltx';
   return 'lamix';
 }
 
@@ -536,6 +542,7 @@ function getProviderBaseUrl(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (p === 'ims') return cleanBaseUrl(state.imsBaseUrl || IMS_DEFAULT_URL || '', 'ims');
   if (p === 'unix') return cleanBaseUrl(state.unixBaseUrl || UNIX_DEFAULT_URL || 'https://agent-api.unixsms.com/v2', 'unix');
+  if (p === 'voltx') return cleanBaseUrl(state.voltxBaseUrl || VOLTX_DEFAULT_URL || '', 'voltx');
   return cleanBaseUrl(state.baseUrl || LAMIX_DEFAULT_URL || 'https://panel.lamix.org/api/v1', 'lamix');
 }
 
@@ -543,6 +550,7 @@ function getProviderApiToken(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (p === 'ims') return String(state.imsApiKey || IMS_DEFAULT_TOKEN || '').trim();
   if (p === 'unix') return String(state.unixApiKey || UNIX_DEFAULT_TOKEN || '').trim();
+  if (p === 'voltx') return String(state.voltxApiKey || VOLTX_DEFAULT_TOKEN || '').trim();
   return String(state.apiKey || LAMIX_DEFAULT_TOKEN || '').trim();
 }
 
@@ -571,18 +579,8 @@ function getProviderEndpoints(provider = getActiveProvider()) {
       messages: `${root}/cdr`
     };
   }
-  if (p === 'ims') {
-    return {
-      provider: 'ims',
-      base: root,
-      ranges: `${root}/ranges`,
-      numbers: `${root}/numbers`,
-      cdrs: `${root}/cdrs`,
-      messages: `${root}/messages`
-    };
-  }
   return {
-    provider: 'lamix',
+    provider: p,
     base: root,
     ranges: `${root}/ranges`,
     numbers: `${root}/numbers`,
@@ -602,6 +600,9 @@ function buildProviderUrl(endpointUrl, extraParams = {}, provider = getActivePro
   const url = new URL(validEndpoint);
   if (token) {
     url.searchParams.set('token', token);
+    if (p === 'voltx' && !url.searchParams.has('api_key')) {
+      url.searchParams.set('api_key', token);
+    }
   }
   Object.entries(extraParams).forEach(([k, v]) => {
     if (v !== undefined && v !== null && String(v).trim() !== '') {
@@ -1293,6 +1294,7 @@ async function fetchProviderStatusRaw(provider = getActiveProvider()) {
         const labelMap = {
           ims: `IMS (${getProviderBaseUrl('ims')})`,
           unix: `Unix SMS (${getProviderBaseUrl('unix')})`,
+          voltx: `Voltx (${getProviderBaseUrl('voltx')})`,
           lamix: `Lamix SMS (${getProviderBaseUrl('lamix')})`
         };
         return { provider: p, panel: labelMap[p], status: res.data?.status || 'connected', sampleCount: Array.isArray(res.data?.data) ? res.data.data.length : undefined };
@@ -1506,13 +1508,15 @@ function getPanelAndPoolNumberUsageStats() {
   const lamixPool = customList.filter((x) => normalizeProvider(x?.panelId) === 'lamix');
   const imsPool = customList.filter((x) => normalizeProvider(x?.panelId) === 'ims');
   const unixPool = customList.filter((x) => normalizeProvider(x?.panelId) === 'unix');
+  const voltxPool = customList.filter((x) => normalizeProvider(x?.panelId) === 'voltx');
   return {
     customTotal: customList.length,
     customUsed: customList.filter((x) => Boolean(x?.used)).length,
     customUnused: customList.filter((x) => !x?.used).length,
     lamixTotal: lamixPool.length,
     imsTotal: imsPool.length,
-    unixTotal: unixPool.length
+    unixTotal: unixPool.length,
+    voltxTotal: voltxPool.length
   };
 }
 
@@ -1625,7 +1629,7 @@ async function requestGetNumberFromProvider(service = 'Telegram', range = '', co
     if (payload) return payload;
   }
   const activeProv = getActiveProvider();
-  const providersOrder = [...new Set([activeProv, 'lamix', 'ims', 'unix'])];
+  const providersOrder = [...new Set([activeProv, 'voltx', 'lamix', 'ims', 'unix'])];
   for (const prov of providersOrder) {
     const liveHits = await fetchLiveFallbackEntriesFromProvider(cleanService, range, countryHint, 1, prov);
     if (liveHits.length > 0) {
@@ -1764,7 +1768,7 @@ async function requestOtpFromProvider(_orderId, phone, provider = getActiveProvi
   const p = normalizeProvider(provider);
   const providersToCheck = isProviderConfigured(p)
     ? [p]
-    : ['lamix', 'ims', 'unix'].filter((x) => isProviderConfigured(x));
+    : ['voltx', 'lamix', 'ims', 'unix'].filter((x) => isProviderConfigured(x));
   for (const prov of providersToCheck) {
     const rows = await fetchProviderMessagesRows(cleanDigits, prov);
     for (const row of rows) {
@@ -1948,11 +1952,11 @@ async function openServiceMenu(ctx, preferEdit = false) {
   for (const c of state.customNumbers || []) {
     if (c && !c.used && c.service) activeServices.add(String(c.service).trim());
   }
-  if (!activeServices.size && (isProviderConfigured('lamix') || isProviderConfigured('ims') || isProviderConfigured('unix'))) {
+  if (!activeServices.size && (isProviderConfigured('lamix') || isProviderConfigured('ims') || isProviderConfigured('unix') || isProviderConfigured('voltx'))) {
     ['WhatsApp', 'Telegram', 'Facebook', 'Instagram'].forEach((s) => activeServices.add(s));
   }
   if (!activeServices.size) {
-    return sendCleanBoard(ctx, `📲 *Select a Service*\n🟧 *No services added yet. Set Lamix/IMS/Unix API URL & Token or add numbers first.*`, null, preferEdit);
+    return sendCleanBoard(ctx, `📲 *Select a Service*\n🟧 *No services added yet. Set Voltx/Lamix/IMS/Unix API URL & Token or add numbers first.*`, null, preferEdit);
   }
   const serviceList = [...activeServices];
   const rows = [];
@@ -2176,7 +2180,7 @@ async function showAdminBoardInReplyMenu(ctx, statusNote = '') {
     `📊 *OTP Format:* *${state.tableOtpMode ? 'Table' : 'Normal'}* | *Fake Auto:* *${state.fakeOtpConfig.autoEnabled ? 'ON (' + formatIntervalLabel(state.fakeOtpConfig.intervalSeconds) + ')' : 'OFF'}*\n` +
     `🏆 *Mini App URL:* \`${lbUrlText}\`\n` +
     `🟦 *Status:* *${apiStatusText}*\n` +
-    `🟦 *Active Panel:* *${activeProv}* (Lamix + IMS + Unix ready)\n` +
+    `🟦 *Active Panel:* *${activeProv}* (Voltx + Lamix + IMS + Unix ready)\n` +
     `🟩 *Number Pool:* *${unusedCustom} Ready* | *${usedCustom} Used*\n` +
     `💬 *Support Grp:* \`${state.supportGroupLink}\` (\`${state.supportGroupId || 'No ID'}\`)\n` +
     `🟦 *Main:* \`${state.mainGroupLink}\` (\`${state.mainGroupId || 'No ID'}\`)\n` +
@@ -2200,6 +2204,7 @@ async function openPanelManagerBoard(ctx, preferEdit = false) {
   const usedPanel = pool.filter((x) => Boolean(x?.used)).length;
   const text =
     `⚙️ *PANEL MANAGER (${p.toUpperCase()})*\n` +
+    `⚡ *Voltx URL:* \`${getProviderBaseUrl('voltx') || 'Not Set'}\` | *Token:* \`${maskToken(getProviderApiToken('voltx'))}\`\n` +
     `🟦 *Lamix URL:* \`${getProviderBaseUrl('lamix') || 'Not Set'}\` | *Token:* \`${maskToken(getProviderApiToken('lamix'))}\`\n` +
     `🟪 *IMS URL:* \`${getProviderBaseUrl('ims') || 'Not Set'}\` | *Token:* \`${maskToken(getProviderApiToken('ims'))}\`\n` +
     `🟨 *Unix URL:* \`${getProviderBaseUrl('unix') || 'Not Set'}\` | *Token:* \`${maskToken(getProviderApiToken('unix'))}\`\n` +
@@ -2208,7 +2213,10 @@ async function openPanelManagerBoard(ctx, preferEdit = false) {
   return sendCleanBoard(ctx, text, {
     inline_keyboard: [
       [
-        { text: p === 'lamix' ? '🟢 Active: Lamix' : 'Lamix', callback_data: 'adm_prov_lamix', style: p === 'lamix' ? 'success' : 'primary' },
+        { text: p === 'voltx' ? '🟢 Active: Voltx' : 'Voltx', callback_data: 'adm_prov_voltx', style: p === 'voltx' ? 'success' : 'primary' },
+        { text: p === 'lamix' ? '🟢 Active: Lamix' : 'Lamix', callback_data: 'adm_prov_lamix', style: p === 'lamix' ? 'success' : 'primary' }
+      ],
+      [
         { text: p === 'ims' ? '🟢 Active: IMS' : 'IMS', callback_data: 'adm_prov_ims', style: p === 'ims' ? 'success' : 'primary' },
         { text: p === 'unix' ? '🟢 Active: Unix' : 'Unix', callback_data: 'adm_prov_unix', style: p === 'unix' ? 'success' : 'primary' }
       ],
@@ -2403,7 +2411,7 @@ bot.action('verify_groups', async (ctx) => {
 
 bot.hears(/GET NUMBER/i, async (ctx) => {
   if (isUserBlocked(ctx.from.id) && !isAnyAdmin(ctx.from.id)) return;
-  if (isAnyAdmin(ctx.from.id) && /ADMIN PANEL|LEADERBOARD|UNUSED|MENU DESIGN|FAKE|REWARD|WITHDRAW|WEBAPP|BROADCAST|GROUP|STATS|BALANCE|RANGE|NUM STATUS|ENDPOINTS|OWNER|INFO|MAIN MENU|PANELS|LAMIX|IMS|UNIX|SUPPORT GRP/i.test(ctx.message.text)) return;
+  if (isAnyAdmin(ctx.from.id) && /ADMIN PANEL|LEADERBOARD|UNUSED|MENU DESIGN|FAKE|REWARD|WITHDRAW|WEBAPP|BROADCAST|GROUP|STATS|BALANCE|RANGE|NUM STATUS|ENDPOINTS|OWNER|INFO|MAIN MENU|PANELS|LAMIX|IMS|UNIX|VOLTX|SUPPORT GRP/i.test(ctx.message.text)) return;
   registerUser(ctx.from.id, ctx.from);
   const isAdmin = isAnyAdmin(ctx.from.id);
   if (!isAdmin && state.joinCheckEnabled) {
@@ -2691,7 +2699,7 @@ bot.hears(/^🩷 SUPPORT(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 });
 
 bot.hears(/^💠 ADMIN PANEL(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await showAdminBoardInReplyMenu(ctx); });
-bot.hears(/^⚙️ Panels(?:\s*\((?:LAMIX|IMS|UNIX)\))?(?:\s*⋮⋮⋮⋮)?$/i, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openPanelManagerBoard(ctx, false); });
+bot.hears(/^⚙️ Panels(?:\s*\((?:LAMIX|IMS|UNIX|VOLTX)\))?(?:\s*⋮⋮⋮⋮)?$/i, async (ctx) => { if (isAnyAdmin(ctx.from.id)) await openPanelManagerBoard(ctx, false); });
 bot.hears(/^💬 Support Grp(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   state.adminWizard.set(ctx.from.id, { step: 'sup_grp' });
@@ -2739,7 +2747,7 @@ bot.action('adm_open_panel', async (ctx) => {
   await openPanelManagerBoard(ctx, true);
 });
 
-bot.action(/^adm_prov_(lamix|ims|unix)$/, async (ctx) => {
+bot.action(/^adm_prov_(lamix|ims|unix|voltx)$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const nextProv = normalizeProvider(ctx.match[1]);
   state.activeProvider = nextProv;
@@ -3016,7 +3024,7 @@ bot.hears(/^📡 Range API(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
 bot.hears(/^📊 Num Status(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
   if (!isAnyAdmin(ctx.from.id)) return;
   const st = getPanelAndPoolNumberUsageStats();
-  await sendCleanBoard(ctx, `📊 *NUMBER USAGE STATUS*\n\n🟩 *Number Pool:*\n  • Total Numbers: *${st.customTotal}* (Lamix: *${st.lamixTotal}* | IMS: *${st.imsTotal}* | Unix: *${st.unixTotal}*)\n  • Used: *${st.customUsed}*\n  • Unused (Ready): *${st.customUnused}*`);
+  await sendCleanBoard(ctx, `📊 *NUMBER USAGE STATUS*\n\n🟩 *Number Pool:*\n  • Total Numbers: *${st.customTotal}* (Voltx: *${st.voltxTotal}* | Lamix: *${st.lamixTotal}* | IMS: *${st.imsTotal}* | Unix: *${st.unixTotal}*)\n  • Used: *${st.customUsed}*\n  • Unused (Ready): *${st.customUnused}*`);
 });
 
 bot.hears(/^🔗 Endpoints(?:\s*⋮⋮⋮⋮)?$/, async (ctx) => {
@@ -3234,6 +3242,9 @@ bot.on('text', async (ctx) => {
       } else if (p === 'unix') {
         state.unixBaseUrl = cleanedUrl;
         dbPut('config/unixBaseUrl', cleanedUrl).catch(() => {});
+      } else if (p === 'voltx') {
+        state.voltxBaseUrl = cleanedUrl;
+        dbPut('config/voltxBaseUrl', cleanedUrl).catch(() => {});
       } else {
         state.baseUrl = cleanedUrl;
         dbPut('config/baseUrl', cleanedUrl).catch(() => {});
@@ -3252,6 +3263,9 @@ bot.on('text', async (ctx) => {
       } else if (p === 'unix') {
         state.unixApiKey = txt;
         dbPut('config/unixApiKey', txt).catch(() => {});
+      } else if (p === 'voltx') {
+        state.voltxApiKey = txt;
+        dbPut('config/voltxApiKey', txt).catch(() => {});
       } else {
         state.apiKey = txt;
         dbPut('config/apiKey', txt).catch(() => {});
@@ -3395,23 +3409,23 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 3
   if (FIREBASE_DB_URL) {
     const [
       u, blk, profs, b, st, userOtpsDb, hist, activeProvDb, baseUrlDb, key, imsUrlDb, imsKeyDb,
-      unixUrlDb, unixKeyDb, customPool, en, rngEn, rewEn, notifEn, tblMode, jc, mLink, mId, oLink, oId,
-      supLinkDb, supIdDb, rLink, rId, wLink, wId, own, extraAdminsDb,
+      unixUrlDb, unixKeyDb, voltxUrlDb, voltxKeyDb, customPool, en, rngEn, rewEn, notifEn, tblMode, jc,
+      mLink, mId, oLink, oId, supLinkDb, supIdDb, rLink, rId, wLink, wId, own, extraAdminsDb,
       vUsers, savedSessionsDb, lbUrlDb, menuLblDb, fakeCfgDb, otpRewDb, refRewDb, minWDb
     ] = await Promise.all([
       dbGet('users/list'), dbGet('users/blocked'), dbGet('users/profiles'), dbGet('balances'),
       dbGet('stats/otps'), dbGet('stats/userOtps'), dbGet('history/numbers'), dbGet('config/activeProvider'),
       dbGet('config/baseUrl'), dbGet('config/apiKey'), dbGet('config/imsBaseUrl'), dbGet('config/imsApiKey'),
-      dbGet('config/unixBaseUrl'), dbGet('config/unixApiKey'), dbGet('customNumbers/list'),
-      dbGet('config/apiUrlEnabled'), dbGet('config/rangeEnabled'), dbGet('config/rewardEnabled'),
-      dbGet('config/newNumberNotify'), dbGet('config/tableOtpMode'), dbGet('config/joinCheckEnabled'),
-      dbGet('config/mainGroupLink'), dbGet('config/mainGroupId'), dbGet('config/otpGroupLink'),
-      dbGet('config/otpGroupId'), dbGet('config/supportGroupLink'), dbGet('config/supportGroupId'),
-      dbGet('config/rangeGroupLink'), dbGet('config/rangeGroupId'), dbGet('config/withdrawGroupLink'),
-      dbGet('config/withdrawGroupId'), dbGet('config/ownerContact'), dbGet('config/extraAdmins'),
-      dbGet('verifiedUsers'), dbGet('sessions/active'), dbGet('config/leaderboardWebAppUrl'),
-      dbGet('config/menuLabels'), dbGet('config/fakeOtpConfig'), dbGet('config/otpReward'),
-      dbGet('config/referReward'), dbGet('config/minWithdraw')
+      dbGet('config/unixBaseUrl'), dbGet('config/unixApiKey'), dbGet('config/voltxBaseUrl'), dbGet('config/voltxApiKey'),
+      dbGet('customNumbers/list'), dbGet('config/apiUrlEnabled'), dbGet('config/rangeEnabled'),
+      dbGet('config/rewardEnabled'), dbGet('config/newNumberNotify'), dbGet('config/tableOtpMode'),
+      dbGet('config/joinCheckEnabled'), dbGet('config/mainGroupLink'), dbGet('config/mainGroupId'),
+      dbGet('config/otpGroupLink'), dbGet('config/otpGroupId'), dbGet('config/supportGroupLink'),
+      dbGet('config/supportGroupId'), dbGet('config/rangeGroupLink'), dbGet('config/rangeGroupId'),
+      dbGet('config/withdrawGroupLink'), dbGet('config/withdrawGroupId'), dbGet('config/ownerContact'),
+      dbGet('config/extraAdmins'), dbGet('verifiedUsers'), dbGet('sessions/active'),
+      dbGet('config/leaderboardWebAppUrl'), dbGet('config/menuLabels'), dbGet('config/fakeOtpConfig'),
+      dbGet('config/otpReward'), dbGet('config/referReward'), dbGet('config/minWithdraw')
     ]);
     if (Array.isArray(u)) state.users = u;
     if (Array.isArray(blk)) state.blockedUsers = blk;
@@ -3433,6 +3447,8 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 3
     if (imsKeyDb) state.imsApiKey = imsKeyDb;
     if (unixUrlDb) state.unixBaseUrl = cleanBaseUrl(String(unixUrlDb).trim(), 'unix');
     if (unixKeyDb) state.unixApiKey = unixKeyDb;
+    if (voltxUrlDb) state.voltxBaseUrl = cleanBaseUrl(String(voltxUrlDb).trim(), 'voltx');
+    if (voltxKeyDb) state.voltxApiKey = voltxKeyDb;
     if (Array.isArray(customPool)) state.customNumbers = customPool;
     if (typeof en === 'boolean') state.apiEnabled = en;
     if (typeof rngEn === 'boolean') state.rangeEnabled = rngEn;
@@ -3473,7 +3489,7 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 3
   }
   try { await bot.telegram.setMyCommands([{ command: 'start', description: 'Open main menu' }, { command: 'getnumber', description: 'Get new numbers' }]); } catch (_) {}
   await bot.launch();
-  console.log('Bot running with Lamix, IMS & Unix SMS support...');
+  console.log('Bot running with Voltx, Lamix, IMS & Unix SMS support...');
   if (state.userSession.size > 0) pollActiveSessionsForOtp().catch(() => {});
 })();
 
