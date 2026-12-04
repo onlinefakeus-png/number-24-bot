@@ -26,10 +26,11 @@ const UNIX_DEFAULT_URL = String(process.env.UNIX_BASE_URL || 'https://agent-api.
   .replace(/\/+$/, '');
 const UNIX_DEFAULT_TOKEN = String(process.env.UNIX_API_TOKEN || '').trim();
 
-const VOLTX_DEFAULT_URL = String(process.env.VOLTX_BASE_URL || '').trim().replace(/\/+$/, '');
+const VOLTX_DEFAULT_URL = String(process.env.VOLTX_BASE_URL || 'https://api.2oo9.cloud/MXS47FLFX0U/tnevs/@public/api')
+  .trim()
+  .replace(/\/+$/, '');
 const VOLTX_DEFAULT_TOKEN = String(process.env.VOLTX_API_TOKEN || '').trim();
 
-// দ্রুত ও স্থিতিশীল পোলিং (রেট-লিমিট এড়িয়ে দ্রুত ওটিপি ধরার জন্য 2500ms)
 const OTP_POLL_MS = 2500;
 
 if (!BOT_TOKEN) {
@@ -39,7 +40,7 @@ if (!BOT_TOKEN) {
 
 const bot = new Telegraf(BOT_TOKEN);
 const httpClient = axios.create({
-  timeout: 4500,
+  timeout: 5000,
   maxContentLength: 20 * 1024 * 1024,
   maxBodyLength: 20 * 1024 * 1024
 });
@@ -154,7 +155,7 @@ const state = {
   shortMsgMode: false,
   tableOtpMode: true,
   newNumberNotify: true,
-  activeProvider: 'lamix',
+  activeProvider: 'voltx',
   baseUrl: LAMIX_DEFAULT_URL,
   apiKey: LAMIX_DEFAULT_TOKEN,
   imsBaseUrl: IMS_DEFAULT_URL,
@@ -513,7 +514,7 @@ function normalizeProvider(p) {
   const val = String(p || '').trim().toLowerCase();
   if (val === 'ims') return 'ims';
   if (val === 'unix' || val === 'unixsms' || val === 'unix_sms') return 'unix';
-  if (val === 'voltx' || val === 'voltx_sms' || val === 'voltxsms') return 'voltx';
+  if (val === 'voltx' || val === 'voltx_sms' || val === 'voltxsms' || val === '2oo9') return 'voltx';
   return 'lamix';
 }
 
@@ -525,7 +526,7 @@ function cleanBaseUrl(rawUrl, provider = 'lamix') {
   const p = normalizeProvider(provider);
   let cleaned = String(rawUrl || '').trim().replace(/\/+$/, '');
   cleaned = cleaned
-    .replace(/\/(messages|numbers|ranges|cdrs|cdr|sms|otp|getnumber|getnum|getnumbers|get_numbers|get-number|get-otp|active-rangre|active-range|cancel-number|balance)$/i, '')
+    .replace(/\/(messages|numbers|ranges|cdrs|cdr|sms|otp|getnumber|getnum|getnumbers|get_numbers|get-number|get-otp|liveaccess|success-otp|console|active-rangre|active-range|cancel-number|balance)$/i, '')
     .replace(/\/+$/, '');
   if (!cleaned) return '';
   if (!/^https?:\/\//i.test(cleaned)) cleaned = `https://${cleaned}`;
@@ -535,6 +536,9 @@ function cleanBaseUrl(rawUrl, provider = 'lamix') {
   if (p === 'unix' && !/\/v2$/i.test(cleaned) && /agent-api\.unixsms\.com$/i.test(cleaned)) {
     cleaned = `${cleaned}/v2`;
   }
+  if (p === 'voltx' && !/\/@public\/api$/i.test(cleaned) && /2oo9\.cloud/i.test(cleaned)) {
+    cleaned = `${cleaned}/@public/api`;
+  }
   return cleaned;
 }
 
@@ -542,7 +546,7 @@ function getProviderBaseUrl(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (p === 'ims') return cleanBaseUrl(state.imsBaseUrl || IMS_DEFAULT_URL || '', 'ims');
   if (p === 'unix') return cleanBaseUrl(state.unixBaseUrl || UNIX_DEFAULT_URL || 'https://agent-api.unixsms.com/v2', 'unix');
-  if (p === 'voltx') return cleanBaseUrl(state.voltxBaseUrl || VOLTX_DEFAULT_URL || '', 'voltx');
+  if (p === 'voltx') return cleanBaseUrl(state.voltxBaseUrl || VOLTX_DEFAULT_URL || 'https://api.2oo9.cloud/MXS47FLFX0U/tnevs/@public/api', 'voltx');
   return cleanBaseUrl(state.baseUrl || LAMIX_DEFAULT_URL || 'https://panel.lamix.org/api/v1', 'lamix');
 }
 
@@ -569,6 +573,16 @@ function getProviderEndpoints(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   const root = getProviderBaseUrl(p);
   if (!root) return { provider: p, base: '', ranges: '', numbers: '', cdrs: '', messages: '' };
+  if (p === 'voltx') {
+    return {
+      provider: 'voltx',
+      base: root,
+      ranges: `${root}/liveaccess`,
+      numbers: `${root}/getnum`,
+      cdrs: `${root}/console`,
+      messages: `${root}/success-otp`
+    };
+  }
   if (p === 'unix') {
     return {
       provider: 'unix',
@@ -598,11 +612,8 @@ function buildProviderUrl(endpointUrl, extraParams = {}, provider = getActivePro
     : `${base}/${rawEndpoint.replace(/^\/+/, '')}`;
   const token = getProviderApiToken(p);
   const url = new URL(validEndpoint);
-  if (token) {
+  if (token && p !== 'voltx') {
     url.searchParams.set('token', token);
-    if (p === 'voltx' && !url.searchParams.has('api_key')) {
-      url.searchParams.set('api_key', token);
-    }
   }
   Object.entries(extraParams).forEach(([k, v]) => {
     if (v !== undefined && v !== null && String(v).trim() !== '') {
@@ -622,16 +633,22 @@ async function paceProviderRateLimit(minGapMs = 450) {
   lastProviderCallTs = Date.now();
 }
 
-async function callProviderRequest(endpointUrl, extraParams = {}, timeout = 4500, provider = getActiveProvider()) {
+async function callProviderRequest(endpointUrl, extraParams = {}, timeout = 5000, provider = getActiveProvider(), method = 'GET', bodyData = null) {
   const p = normalizeProvider(provider);
   await paceProviderRateLimit(p === 'lamix' ? 750 : 300);
   const token = getProviderApiToken(p);
-  const fullUrl = buildProviderUrl(endpointUrl, extraParams, p);
+  const fullUrl = buildProviderUrl(endpointUrl, method === 'GET' ? extraParams : {}, p);
   const headers = { Accept: 'application/json, text/plain, */*' };
-  if (token && p !== 'unix') {
+  if (p === 'voltx') {
+    if (token) headers.mauthapi = token;
+    if (method === 'POST') headers['Content-Type'] = 'application/json';
+  } else if (token && p !== 'unix') {
     headers.Authorization = `Bearer ${token}`;
   }
   try {
+    if (method === 'POST') {
+      return await httpClient.post(fullUrl, bodyData || extraParams || {}, { timeout, headers });
+    }
     return await httpClient.get(fullUrl, { timeout, headers });
   } catch (err) {
     if (err?.response?.status === 429) {
@@ -1194,6 +1211,12 @@ function getProviderRouteCandidates(kind = 'numbers', provider = getActiveProvid
   const p = normalizeProvider(provider);
   const root = getProviderBaseUrl(p);
   if (!root) return [];
+  if (p === 'voltx') {
+    if (kind === 'ranges' || kind === 'liveaccess') return [`${root}/liveaccess`];
+    if (kind === 'numbers' || kind === 'getnum') return [`${root}/getnum`];
+    if (kind === 'messages' || kind === 'cdrs') return [`${root}/success-otp`, `${root}/console`];
+    return [`${root}/liveaccess`];
+  }
   if (p === 'unix') {
     if (kind === 'messages' || kind === 'cdrs') return [`${root}/cdr`];
     return [];
@@ -1210,9 +1233,14 @@ function normalizeActiveRangeList(rawData) {
   if (Array.isArray(rawData?.result)) return rawData.result;
   if (Array.isArray(rawData?.data)) return rawData.data;
   if (Array.isArray(rawData)) return rawData;
+  if (rawData?.data && typeof rawData.data === 'object') {
+    return Object.entries(rawData.data)
+      .filter(([, v]) => v && typeof v === 'object')
+      .map(([k, v]) => ({ rid: v.rid || v.id || k, ...v }));
+  }
   if (rawData && typeof rawData === 'object') {
     return Object.entries(rawData)
-      .filter(([, v]) => v && typeof v === 'object')
+      .filter(([, v]) => v && typeof v === 'object' && !['meta', 'message', 'status'].includes(k))
       .map(([k, v]) => ({ service: v.service || v.app || k, ...v }));
   }
   return [];
@@ -1229,10 +1257,10 @@ async function fetchActiveRangesWithDebug(provider = getActiveProvider()) {
   if (state.cachedRanges?.[p] && Date.now() - state.cachedRanges[p].ts < 20000) {
     return { items: state.cachedRanges[p].items, debug: `cached (${p.toUpperCase()})` };
   }
-  let lastErr = `Empty response from ${p.toUpperCase()} /ranges`;
+  let lastErr = `Empty response from ${p.toUpperCase()} ranges`;
   for (const url of getProviderRouteCandidates('ranges', p)) {
     try {
-      const res = await callProviderRequest(url, { limit: 500 }, 4000, p);
+      const res = await callProviderRequest(url, p === 'voltx' ? {} : { limit: 500 }, 4500, p);
       const list = normalizeActiveRangeList(res.data);
       if (Array.isArray(list) && list.length > 0) {
         state.cachedRanges = { ...(state.cachedRanges || {}), [p]: { items: list, ts: Date.now() } };
@@ -1283,6 +1311,23 @@ function sendNewNumberNotificationToUsers(summary) {
 async function fetchProviderStatusRaw(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (!isProviderConfigured(p)) return null;
+  if (p === 'voltx') {
+    for (const url of [`${getProviderBaseUrl('voltx')}/liveaccess`, `${getProviderBaseUrl('voltx')}/console`]) {
+      try {
+        const res = await callProviderRequest(url, {}, 4500, 'voltx');
+        if (res?.data !== undefined && res?.data !== null) {
+          const items = normalizeActiveRangeList(res.data);
+          return {
+            provider: 'voltx',
+            panel: `Voltx (${getProviderBaseUrl('voltx')})`,
+            status: res.data?.meta?.status || res.data?.status || 'connected',
+            activeItems: items.length
+          };
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
   const routes = p === 'unix'
     ? getProviderRouteCandidates('messages', p)
     : [...getProviderRouteCandidates('messages', p), ...getProviderRouteCandidates('ranges', p)];
@@ -1294,7 +1339,6 @@ async function fetchProviderStatusRaw(provider = getActiveProvider()) {
         const labelMap = {
           ims: `IMS (${getProviderBaseUrl('ims')})`,
           unix: `Unix SMS (${getProviderBaseUrl('unix')})`,
-          voltx: `Voltx (${getProviderBaseUrl('voltx')})`,
           lamix: `Lamix SMS (${getProviderBaseUrl('lamix')})`
         };
         return { provider: p, panel: labelMap[p], status: res.data?.status || 'connected', sampleCount: Array.isArray(res.data?.data) ? res.data.data.length : undefined };
@@ -1308,6 +1352,7 @@ function extractPhoneFromRecord(rec) {
   if (!rec) return '';
   if (typeof rec === 'string' || typeof rec === 'number') return String(rec);
   return String(
+    rec.full_number || rec.no_plus_number || rec.national_number ||
     rec.number || rec.phone || rec.phoneNumber || rec.phone_number ||
     rec.msisdn || rec.did || rec.num || rec.mobile || rec.destination || rec.address ||
     rec.to || rec.recipient || rec.cli || ''
@@ -1337,7 +1382,13 @@ function extractRecordsFromUniversalPayload(rawData, depth = 0) {
     }
     return out;
   }
-  for (const k of ['records', 'data', 'cdr', 'cdrs', 'numbers', 'available_numbers', 'phone_list', 'result', 'items', 'rows', 'list', 'results', 'dids', 'phones', 'stock', 'available', 'pool']) {
+  if (rawData?.data && typeof rawData.data === 'object' && !Array.isArray(rawData.data)) {
+    const directPhone = extractPhoneFromRecord(rawData.data);
+    if (directPhone && normalizePhone(directPhone)) {
+      return [{ ...rawData.data, rid: rawData.rid || rawData.data.rid }];
+    }
+  }
+  for (const k of ['records', 'data', 'cdr', 'cdrs', 'numbers', 'available_numbers', 'phone_list', 'result', 'items', 'rows', 'list', 'results', 'dids', 'phones', 'stock', 'available', 'pool', 'active_ranges', 'ranges']) {
     if (rawData?.[k] !== undefined && rawData?.[k] !== null) {
       const nested = extractRecordsFromUniversalPayload(rawData[k], depth + 1);
       if (nested.length > 0) return nested;
@@ -1369,10 +1420,79 @@ function matchesCountryFilter(entry, countryHint = '') {
   return false;
 }
 
+async function allocateVoltxNumbersFromLiveAccess(rangeFilter = '', countryHint = '', maxAllocations = 1) {
+  if (!isProviderConfigured('voltx')) return { records: [], error: 'Voltx API URL or Token is not configured' };
+  const baseUrl = getProviderBaseUrl('voltx');
+  let liveRanges = [];
+  try {
+    const res = await callProviderRequest(`${baseUrl}/liveaccess`, {}, 5000, 'voltx', 'GET');
+    liveRanges = normalizeActiveRangeList(res?.data);
+  } catch (err) {
+    return { records: [], error: `Voltx /liveaccess failed: ${err.response?.data?.message || err.message}` };
+  }
+
+  const cleanRng = String(rangeFilter || '').replace(/[^\d]/g, '');
+  const matchingRanges = liveRanges.filter((r) => {
+    const rid = String(r?.rid || r?.id || r?.range_id || r?.prefix || '').replace(/[^\d]/g, '');
+    const cName = String(r?.country || r?.country_name || r?.countryName || r?.name || r?.range || '').trim();
+    if (cleanRng && rid && !rid.startsWith(cleanRng) && !cleanRng.startsWith(rid)) return false;
+    if (countryHint && countryHint !== 'auto' && countryHint !== 'global') {
+      const cInfo = resolveCountryInfo(cName || rid, rid);
+      return matchesCountryFilter({ countryKey: cInfo.key, countryName: cInfo.name, phone: rid }, countryHint);
+    }
+    return true;
+  });
+
+  const targets = matchingRanges.length ? matchingRanges : (cleanRng ? [{ rid: cleanRng }] : liveRanges);
+  if (!targets.length) {
+    return { records: [], error: 'No active ranges found on Voltx /liveaccess' };
+  }
+
+  const allocated = [];
+  const seenDigits = new Set();
+
+  for (const item of targets) {
+    if (allocated.length >= maxAllocations) break;
+    const rid = String(item?.rid || item?.id || item?.range_id || item?.prefix || '').replace(/x+$/i, '').trim();
+    if (!rid) continue;
+    const perRangeAttempts = Math.min(3, maxAllocations - allocated.length);
+    for (let attempt = 0; attempt < perRangeAttempts; attempt++) {
+      try {
+        const allocRes = await callProviderRequest(`${baseUrl}/getnum`, {}, 5000, 'voltx', 'POST', { rid });
+        const dataObj = allocRes?.data?.data || allocRes?.data || {};
+        const rawNum = dataObj.full_number || dataObj.no_plus_number || dataObj.national_number || extractPhoneFromRecord(dataObj);
+        const norm = normalizePhone(rawNum, dataObj.country || item?.country || countryHint);
+        if (!norm) break;
+        const d = norm.replace(/[^\d]/g, '');
+        if (seenDigits.has(d)) continue;
+        seenDigits.add(d);
+        const cInfo = resolveCountryInfo(dataObj.country || item?.country || norm, norm);
+        allocated.push({
+          number: norm,
+          phone: norm,
+          panelId: 'voltx',
+          rid: String(allocRes?.data?.rid || rid),
+          rangePrefix: rid,
+          countryName: dataObj.country || item?.country || cInfo.name,
+          operator: dataObj.operator || item?.operator || '',
+          service: item?.service || item?.app || 'WhatsApp'
+        });
+      } catch (_) {
+        break;
+      }
+    }
+  }
+
+  return { records: allocated, error: allocated.length ? '' : 'Voltx /getnum returned out of stock for active ranges' };
+}
+
 async function fetchProviderRawNumberRecords(provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (!isProviderConfigured(p)) {
     return { records: [], error: `${p.toUpperCase()} API URL or Token is not configured` };
+  }
+  if (p === 'voltx') {
+    return allocateVoltxNumbersFromLiveAccess('', '', 5);
   }
   if (p === 'unix') {
     return { records: [], error: 'UNIX agent API provides CDR/SMS records; add numbers via Add Number' };
@@ -1420,7 +1540,7 @@ function groupFetchedPanelNumbersByCountry(records = [], provider = getActivePro
     const digits = phone.replace(/[^\d]/g, '');
     if (previouslyAddedOrUsedDigits.has(digits)) continue;
     const rangeName = String(row?.range || row?.rangeName || row?.range_name || row?.country || row?.country_name || row?.countryName || '').trim();
-    const prefixVal = String(row?.rangePrefix || row?.prefix || row?.code || '').replace(/[^\d]/g, '');
+    const prefixVal = String(row?.rid || row?.rangePrefix || row?.prefix || row?.code || '').replace(/[^\d]/g, '');
     const cInfo = resolveCountryInfo(rangeName || phone, prefixVal || phone);
     const key = cInfo.key || 'global';
     if (!byCountry.has(key)) {
@@ -1564,7 +1684,7 @@ function buildSessionPayloadFromEntries(entries = [], fallbackService = 'Telegra
       slot: index + 1,
       panelId: p,
       service: cleanService,
-      range: hit.range || 'auto',
+      range: hit.range || hit.rid || 'auto',
       phone: normalizePhone(hit.phone, hit.countryName || hit.countryLabel),
       orderId: hit.orderId || `${p.toUpperCase()}-${Date.now()}-${index + 1}`,
       countryKey: cInfo.key,
@@ -1584,6 +1704,24 @@ async function fetchLiveFallbackEntriesFromProvider(service = 'Telegram', range 
   const p = normalizeProvider(provider);
   if (p === 'unix' || !isProviderConfigured(p)) return [];
   const maxItems = Math.max(1, Number(limit) || 1);
+  if (p === 'voltx') {
+    const res = await allocateVoltxNumbersFromLiveAccess(range, countryHint, maxItems);
+    return (res.records || []).map((rec) => {
+      const cInfo = resolveCountryInfo(rec.countryName || countryHint || rec.phone, rec.phone);
+      return {
+        service,
+        phone: rec.phone,
+        panelId: 'voltx',
+        countryKey: cInfo.key,
+        countryName: cInfo.name,
+        countryIso: cInfo.iso,
+        countryLabel: cInfo.label,
+        flag: cInfo.flag,
+        range: rec.rid || rec.rangePrefix || 'auto',
+        used: true
+      };
+    });
+  }
   const candidates = [];
   const seenDigits = new Set();
   const { records } = await fetchProviderRawNumberRecords(p);
@@ -1683,6 +1821,7 @@ function extractMessagesArrayFromPayload(rawData, depth = 0) {
   if (typeof rawData === 'object') {
     const code = extractOtpCodeFromPayloadObject(rawData);
     const phone = String(
+      rawData.full_number || rawData.no_plus_number || rawData.national_number ||
       rawData.number || rawData.to || rawData.destination || rawData.phone ||
       rawData.phoneNumber || rawData.phone_number || rawData.msisdn || rawData.did ||
       rawData.num || rawData.recipient || rawData.cli || ''
@@ -1737,6 +1876,17 @@ function isPhoneDigitsMatch(rowPhoneDigits, targetDigits) {
 async function fetchProviderMessagesRows(cleanDigits, provider = getActiveProvider()) {
   const p = normalizeProvider(provider);
   if (!isProviderConfigured(p)) return [];
+  if (p === 'voltx') {
+    const collected = [];
+    for (const endpointUrl of getProviderRouteCandidates('messages', 'voltx')) {
+      try {
+        const res = await callProviderRequest(endpointUrl, {}, 4500, 'voltx', 'GET');
+        const rows = extractMessagesArrayFromPayload(res.data);
+        if (Array.isArray(rows) && rows.length > 0) collected.push(...rows);
+      } catch (_) {}
+    }
+    return collected;
+  }
   if (p === 'unix') {
     for (const endpointUrl of getProviderRouteCandidates('messages', p)) {
       for (const params of [{ filternum: cleanDigits, records: 50 }, { records: 50 }]) {
@@ -1773,6 +1923,7 @@ async function requestOtpFromProvider(_orderId, phone, provider = getActiveProvi
     const rows = await fetchProviderMessagesRows(cleanDigits, prov);
     for (const row of rows) {
       const rowPhone = String(
+        row?.full_number || row?.no_plus_number || row?.national_number ||
         row?.number || row?.to || row?.destination || row?.phone ||
         row?.phoneNumber || row?.phone_number || row?.msisdn || row?.did ||
         row?.num || row?.recipient || row?.cli || ''
@@ -1952,7 +2103,7 @@ async function openServiceMenu(ctx, preferEdit = false) {
   for (const c of state.customNumbers || []) {
     if (c && !c.used && c.service) activeServices.add(String(c.service).trim());
   }
-  if (!activeServices.size && (isProviderConfigured('lamix') || isProviderConfigured('ims') || isProviderConfigured('unix') || isProviderConfigured('voltx'))) {
+  if (!activeServices.size && (isProviderConfigured('voltx') || isProviderConfigured('lamix') || isProviderConfigured('ims') || isProviderConfigured('unix'))) {
     ['WhatsApp', 'Telegram', 'Facebook', 'Instagram'].forEach((s) => activeServices.add(s));
   }
   if (!activeServices.size) {
@@ -2306,7 +2457,6 @@ async function openInfoBoard(ctx, preferEdit = false) {
   }, preferEdit);
 }
 
-// দ্রুত ও ওভারল্যাপ-মুক্ত সেশন পোলিং (রেট-লিমিট এড়িয়ে দ্রুত ডেলিভারি)
 async function pollActiveSessionsForOtp() {
   if (isOtpPollingRunning || !state.userSession.size) return;
   isOtpPollingRunning = true;
@@ -2436,7 +2586,7 @@ bot.action(/^ask_rng_(.+)$/, async (ctx) => {
   const service = decodeURIComponent(ctx.match[1] || 'Telegram');
   state.waitingRangeFrom.set(ctx.from.id, service);
   safeAnswerCb(ctx);
-  await sendCleanBoard(ctx, `🟨 *CUSTOM RANGE BOARD*\n🟦 *Enter the Range for ${service} (e.g. \`960\` or \`855\`)*`, { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'cancel_rng_input', style: 'danger' }]] }, true);
+  await sendCleanBoard(ctx, `🟨 *CUSTOM RANGE BOARD*\n🟦 *Enter the Range for ${service} (e.g. \`26134\` or \`960\`)*`, { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'cancel_rng_input', style: 'danger' }]] }, true);
 });
 
 bot.action('cancel_rng_input', async (ctx) => {
@@ -3489,7 +3639,7 @@ if (SELF_URL) setInterval(() => { httpClient.get(SELF_URL).catch(() => {}); }, 3
   }
   try { await bot.telegram.setMyCommands([{ command: 'start', description: 'Open main menu' }, { command: 'getnumber', description: 'Get new numbers' }]); } catch (_) {}
   await bot.launch();
-  console.log('Bot running with Voltx, Lamix, IMS & Unix SMS support...');
+  console.log('Bot running with Voltx (2oo9 SMS V4), Lamix, IMS & Unix SMS support...');
   if (state.userSession.size > 0) pollActiveSessionsForOtp().catch(() => {});
 })();
 
